@@ -1,0 +1,548 @@
+import React, { useState, useEffect, useMemo } from 'react';
+import { 
+  X, 
+  Send, 
+  Sparkles, 
+  AlertCircle, 
+  RefreshCw, 
+  Lock, 
+  Image as ImageIcon, 
+  FileText, 
+  Video as VideoIcon, 
+  FolderArchive,
+  Phone,
+  ExternalLink,
+  MessageSquare,
+  CheckCircle2,
+  Clock
+} from 'lucide-react';
+import { formatPhoneNumber, cn } from '@/lib/utils';
+import { CustomSelect } from '@/components/ui/CustomSelect';
+import { MediaPickerModal } from '@/components/media/MediaPickerModal';
+import { getLocalTemplates, syncTemplatesWithMeta, type StoredTemplate } from '@/lib/templates';
+import type { MediaItem } from '@/components/media/MediaLibraryView';
+import type { Contact } from '@/types/database';
+
+interface TemplateModalProps {
+  contact: Contact | null;
+  isOpen: boolean;
+  onClose: () => void;
+  onSuccess: () => void;
+}
+
+export const TemplateModal: React.FC<TemplateModalProps> = ({
+  contact,
+  isOpen,
+  onClose,
+  onSuccess,
+}) => {
+  const [templates, setTemplates] = useState<StoredTemplate[]>(() => getLocalTemplates());
+  const [selectedTemplateName, setSelectedTemplateName] = useState<string>('');
+  const [paramValues, setParamValues] = useState<Record<string, string>>({});
+  const [isSending, setIsSending] = useState(false);
+  const [isSyncing, setIsSyncing] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  // Optional custom media override if agent wishes to swap locked asset
+  const [customMediaUrl, setCustomMediaUrl] = useState<string | null>(null);
+  const [customFilename, setCustomFilename] = useState<string | null>(null);
+  const [isMediaPickerOpen, setIsMediaPickerOpen] = useState(false);
+
+  // Sync templates with Meta
+  const handleSyncMeta = async () => {
+    setIsSyncing(true);
+    setErrorMessage(null);
+    try {
+      const updated = await syncTemplatesWithMeta();
+      setTemplates(updated);
+    } catch (err) {
+      console.warn('Sync templates error:', err);
+    } finally {
+      setIsSyncing(false);
+    }
+  };
+
+  // Reset and initialize parameters whenever modal opens or contact changes
+  useEffect(() => {
+    if (isOpen) {
+      const allTemplates = getLocalTemplates();
+      setTemplates(allTemplates);
+
+      const approvedTemplates = allTemplates.filter(t => t.status === 'APPROVED');
+      const defaultTpl = approvedTemplates.length > 0 ? approvedTemplates[0] : allTemplates[0];
+
+      if (defaultTpl) {
+        setSelectedTemplateName(defaultTpl.name);
+        initParamsForTemplate(defaultTpl);
+      }
+      setCustomMediaUrl(null);
+      setCustomFilename(null);
+      setErrorMessage(null);
+    }
+  }, [isOpen, contact]);
+
+  // Find currently active template
+  const currentTemplate = useMemo(() => {
+    return templates.find(t => t.name === selectedTemplateName) || templates[0] || null;
+  }, [templates, selectedTemplateName]);
+
+  const initParamsForTemplate = (tpl: StoredTemplate) => {
+    const initial: Record<string, string> = {};
+    tpl.variables.forEach(v => {
+      if (v.id === '1') {
+        initial['1'] = contact?.name || v.example || 'Customer';
+      } else {
+        initial[v.id] = v.example || '';
+      }
+    });
+
+    // Fallback: If no explicit variables array, regex parse {{1}}, {{2}}
+    if (tpl.variables.length === 0) {
+      const matches = tpl.body_text.match(/\{\{(\d+)\}\}/g) || [];
+      matches.forEach(m => {
+        const num = m.replace(/\D/g, '');
+        if (num === '1') {
+          initial['1'] = contact?.name || 'Customer';
+        } else {
+          initial[num] = '';
+        }
+      });
+    }
+
+    setParamValues(initial);
+    setCustomMediaUrl(null);
+    setCustomFilename(null);
+  };
+
+  const handleSelectTemplate = (name: string) => {
+    setSelectedTemplateName(name);
+    const found = templates.find(t => t.name === name);
+    if (found) {
+      initParamsForTemplate(found);
+    }
+  };
+
+  const handleSelectMediaFromLibrary = (item: MediaItem) => {
+    setCustomMediaUrl(item.url);
+    setCustomFilename(item.name);
+    setIsMediaPickerOpen(false);
+  };
+
+  if (!isOpen || !contact) return null;
+
+  // Active media URL (custom override or template locked asset)
+  const activeMediaUrl = customMediaUrl || currentTemplate?.header_media_url || null;
+  const activeFilename = customFilename || currentTemplate?.header_filename || 'Brochure.pdf';
+
+  // Live preview body text with dynamic variable substitution
+  const renderPreviewBody = () => {
+    if (!currentTemplate) return '';
+    let preview = currentTemplate.body_text;
+    Object.keys(paramValues).forEach((key) => {
+      const val = paramValues[key];
+      preview = preview.replaceAll(`{{${key}}}`, val && val.trim() ? val : `{{${key}}}`);
+    });
+    return preview;
+  };
+
+  const handleSend = async () => {
+    if (!currentTemplate) return;
+
+    setIsSending(true);
+    setErrorMessage(null);
+
+    try {
+      const res = await fetch(`${import.meta.env.VITE_SUPABASE_URL || 'https://doucnsvarxdttarrxafg.supabase.co'}/functions/v1/automation-api`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'send_template',
+          phone_number: contact.phone_number,
+          template_name: currentTemplate.name,
+          language_code: currentTemplate.language || 'en_US',
+          variables: paramValues,
+          header_type: currentTemplate.header_type,
+          header_media_url: activeMediaUrl,
+          header_filename: activeFilename,
+        }),
+      });
+
+      const resData = await res.json();
+      if (!res.ok || !resData.success) {
+        setErrorMessage(resData.error || 'Failed to dispatch template via Meta API.');
+      } else {
+        onSuccess();
+        onClose();
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Network error';
+      setErrorMessage(msg);
+    } finally {
+      setIsSending(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-md p-4 animate-in fade-in">
+      <div className="glass-panel rounded-2xl shadow-2xl border border-border w-full max-w-3xl overflow-hidden flex flex-col max-h-[92vh] text-foreground">
+        
+        {/* Modal Header */}
+        <div className="px-6 py-4 border-b border-border flex items-center justify-between bg-card/70">
+          <div className="flex items-center space-x-3">
+            <div className="w-9 h-9 rounded-xl bg-primary/20 text-primary flex items-center justify-center shadow-xs">
+              <Sparkles className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <h3 className="text-sm font-semibold text-foreground">Send Pre-Approved WhatsApp Template</h3>
+                <span className="text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded-md bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30">
+                  Meta v21.0
+                </span>
+              </div>
+              <p className="text-xs text-muted-foreground mt-0.5">
+                Recipient: <strong className="text-foreground">{contact.name || 'Lead'}</strong> ({formatPhoneNumber(contact.phone_number)})
+              </p>
+            </div>
+          </div>
+          <button
+            onClick={onClose}
+            className="p-1.5 text-muted-foreground hover:text-foreground rounded-lg hover:bg-muted/60 transition-colors cursor-pointer"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        {/* Modal Body */}
+        <div className="p-6 overflow-y-auto space-y-6">
+          
+          {/* Template Selection */}
+          <div>
+            <div className="flex items-center justify-between mb-1.5">
+              <label className="text-xs font-semibold text-foreground">
+                Choose Approved Template
+              </label>
+              <button
+                type="button"
+                onClick={handleSyncMeta}
+                disabled={isSyncing}
+                className="text-[11px] font-medium text-primary hover:underline flex items-center space-x-1 cursor-pointer"
+              >
+                <RefreshCw className={cn("w-3 h-3", isSyncing && "animate-spin")} />
+                <span>{isSyncing ? 'Syncing...' : 'Sync with Meta'}</span>
+              </button>
+            </div>
+
+            <CustomSelect
+              value={selectedTemplateName}
+              onChange={handleSelectTemplate}
+              options={templates.map((tpl) => ({
+                value: tpl.name,
+                label: tpl.name,
+                badge: tpl.status === 'APPROVED' ? 'APPROVED' : tpl.status,
+                description: `${tpl.category} • Header: ${tpl.header_type} • Lang: ${tpl.language}`,
+              }))}
+              searchable={templates.length > 3}
+            />
+          </div>
+
+          {currentTemplate && (
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+              
+              {/* Left Column: Media Header & Variables */}
+              <div className="lg:col-span-6 space-y-5">
+                
+                {/* Media Header Card */}
+                {currentTemplate.header_type !== 'NONE' && (
+                  <div className="p-3.5 bg-card/60 border border-border rounded-xl space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center space-x-2 text-xs font-semibold text-foreground">
+                        <Lock className="w-3.5 h-3.5 text-primary" />
+                        <span>Locked Header Asset</span>
+                        <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-muted text-muted-foreground font-mono">
+                          {currentTemplate.header_type}
+                        </span>
+                      </div>
+                      
+                      {/* Optional Media Library Switch */}
+                      {(currentTemplate.header_type === 'IMAGE' || currentTemplate.header_type === 'DOCUMENT' || currentTemplate.header_type === 'VIDEO') && (
+                        <button
+                          type="button"
+                          onClick={() => setIsMediaPickerOpen(true)}
+                          className="text-[11px] font-medium text-primary hover:underline flex items-center space-x-1 cursor-pointer"
+                        >
+                          <FolderArchive className="w-3 h-3" />
+                          <span>Change File</span>
+                        </button>
+                      )}
+                    </div>
+
+                    {/* Media Thumbnail or Document Box */}
+                    {currentTemplate.header_type === 'IMAGE' && activeMediaUrl && (
+                      <div className="relative rounded-lg overflow-hidden border border-border aspect-16/9 bg-muted/40">
+                        <img 
+                          src={activeMediaUrl} 
+                          alt="Template Header" 
+                          className="w-full h-full object-cover" 
+                        />
+                        <div className="absolute bottom-2 left-2 px-2 py-1 rounded-md bg-black/60 backdrop-blur-xs text-[10px] text-white flex items-center gap-1 font-mono">
+                          <ImageIcon className="w-3 h-3 text-primary" />
+                          <span>Locked Approval Image</span>
+                        </div>
+                      </div>
+                    )}
+
+                    {currentTemplate.header_type === 'DOCUMENT' && (
+                      <div className="flex items-center space-x-3 p-3 rounded-lg border border-border bg-muted/30">
+                        <div className="w-10 h-10 rounded-lg bg-red-500/10 text-red-500 flex items-center justify-center shrink-0">
+                          <FileText className="w-5 h-5" />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <p className="text-xs font-medium text-foreground truncate">
+                            {activeFilename}
+                          </p>
+                          <p className="text-[10px] text-muted-foreground">
+                            PDF Document attached automatically
+                          </p>
+                        </div>
+                      </div>
+                    )}
+
+                    {currentTemplate.header_type === 'VIDEO' && activeMediaUrl && (
+                      <div className="flex items-center space-x-3 p-3 rounded-lg border border-border bg-muted/30">
+                        <div className="w-10 h-10 rounded-lg bg-blue-500/10 text-blue-500 flex items-center justify-center shrink-0">
+                          <VideoIcon className="w-5 h-5" />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <p className="text-xs font-medium text-foreground truncate">
+                            {activeFilename || 'Video Walkthrough'}
+                          </p>
+                          <p className="text-[10px] text-muted-foreground truncate font-mono">
+                            {activeMediaUrl}
+                          </p>
+                        </div>
+                      </div>
+                    )}
+
+                    {currentTemplate.header_type === 'TEXT' && currentTemplate.header_text && (
+                      <div className="p-2.5 rounded-lg bg-muted/30 border border-border text-xs font-bold text-foreground">
+                        {currentTemplate.header_text}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Variable Inputs */}
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-semibold text-foreground">
+                      Dynamic Template Variables
+                    </label>
+                    <span className="text-[10px] text-muted-foreground">
+                      Auto-substituted into WhatsApp message
+                    </span>
+                  </div>
+
+                  {Object.keys(paramValues).length === 0 ? (
+                    <div className="p-3 bg-muted/20 border border-border rounded-xl text-center text-xs text-muted-foreground">
+                      This template has no dynamic variable tokens.
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {Object.keys(paramValues)
+                        .sort((a, b) => parseInt(a, 10) - parseInt(b, 10))
+                        .map((varId) => {
+                          const varMeta = currentTemplate.variables.find(v => v.id === varId);
+                          const label = varMeta?.name || (varId === '1' ? 'Customer Name' : `Variable {{${varId}}}`);
+                          const placeholder = varMeta?.example || `Value for {{${varId}}}`;
+
+                          return (
+                            <div key={varId} className="space-y-1">
+                              <div className="flex items-center justify-between text-[11px]">
+                                <span className="font-medium text-foreground">
+                                  {`{{${varId}}}`} • {label}
+                                </span>
+                                {varMeta?.example && (
+                                  <span className="text-muted-foreground text-[10px]">
+                                    Sample: {varMeta.example}
+                                  </span>
+                                )}
+                              </div>
+                              <input
+                                type="text"
+                                value={paramValues[varId] || ''}
+                                onChange={(e) => setParamValues((prev) => ({ ...prev, [varId]: e.target.value }))}
+                                placeholder={placeholder}
+                                className="w-full px-3 py-2 bg-card/80 border border-border rounded-xl text-xs text-foreground placeholder:text-muted-foreground focus:outline-hidden focus:ring-1 focus:ring-primary focus:border-primary"
+                              />
+                            </div>
+                          );
+                        })}
+                    </div>
+                  )}
+                </div>
+
+                {/* Attached Buttons Info */}
+                {currentTemplate.buttons && currentTemplate.buttons.length > 0 && (
+                  <div className="p-3 bg-card/60 border border-border rounded-xl space-y-1.5">
+                    <span className="text-[11px] font-semibold text-foreground block">
+                      Included Action Buttons (Locked to Template)
+                    </span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {currentTemplate.buttons.map((btn, idx) => (
+                        <span 
+                          key={idx} 
+                          className="px-2.5 py-1 rounded-lg bg-muted text-[11px] text-foreground border border-border flex items-center gap-1.5 font-medium"
+                        >
+                          {btn.type === 'PHONE_NUMBER' ? <Phone className="w-3 h-3 text-emerald-500" /> :
+                           btn.type === 'URL' ? <ExternalLink className="w-3 h-3 text-sky-500" /> :
+                           <MessageSquare className="w-3 h-3 text-primary" />}
+                          <span>{btn.text}</span>
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+              </div>
+
+              {/* Right Column: Live WhatsApp Bubble Preview */}
+              <div className="lg:col-span-6 flex flex-col">
+                <span className="text-xs font-semibold text-foreground mb-2 block">
+                  Live Preview on Customer's Phone
+                </span>
+                
+                {/* WhatsApp Chat Container Simulator */}
+                <div className="flex-1 bg-[#efeae2] dark:bg-zinc-950 p-4 rounded-2xl border border-border flex flex-col justify-start relative overflow-hidden shadow-inner">
+                  {/* Subtle WhatsApp background pattern overlay */}
+                  <div className="absolute inset-0 opacity-[0.03] dark:opacity-[0.05] pointer-events-none bg-[radial-gradient(#000_1px,transparent_1px)] [background-size:16px_16px]" />
+
+                  {/* Outbound WhatsApp Message Bubble */}
+                  <div className="relative self-end max-w-[90%] bg-[#d9fdd3] dark:bg-[#005c4b] text-slate-800 dark:text-zinc-100 rounded-2xl rounded-tr-xs shadow-md p-2.5 border border-emerald-500/20 space-y-2">
+                    
+                    {/* Header preview in bubble */}
+                    {currentTemplate.header_type === 'IMAGE' && activeMediaUrl && (
+                      <div className="rounded-xl overflow-hidden aspect-16/9 bg-black/10">
+                        <img 
+                          src={activeMediaUrl} 
+                          alt="Media header" 
+                          className="w-full h-full object-cover" 
+                        />
+                      </div>
+                    )}
+
+                    {currentTemplate.header_type === 'DOCUMENT' && (
+                      <div className="flex items-center space-x-2.5 p-2 rounded-xl bg-black/5 dark:bg-black/20">
+                        <FileText className="w-6 h-6 text-red-500 shrink-0" />
+                        <span className="text-xs font-semibold truncate">
+                          {activeFilename}
+                        </span>
+                      </div>
+                    )}
+
+                    {currentTemplate.header_type === 'TEXT' && currentTemplate.header_text && (
+                      <h4 className="text-xs font-bold leading-tight">
+                        {currentTemplate.header_text}
+                      </h4>
+                    )}
+
+                    {/* Body text with substituted parameters */}
+                    <p className="text-xs leading-relaxed whitespace-pre-wrap">
+                      {renderPreviewBody()}
+                    </p>
+
+                    {/* Footer text */}
+                    {currentTemplate.footer_text && (
+                      <p className="text-[10px] text-slate-500 dark:text-zinc-400 border-t border-black/5 dark:border-white/10 pt-1">
+                        {currentTemplate.footer_text}
+                      </p>
+                    )}
+
+                    {/* Time & Double Checkmark */}
+                    <div className="flex items-center justify-end space-x-1 text-[9px] text-slate-400 dark:text-zinc-400">
+                      <span>{new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+                      <span>✓✓</span>
+                    </div>
+
+                    {/* Action buttons list inside WhatsApp bubble */}
+                    {currentTemplate.buttons && currentTemplate.buttons.length > 0 && (
+                      <div className="border-t border-black/5 dark:border-white/10 pt-1 space-y-1">
+                        {currentTemplate.buttons.map((btn, bIdx) => (
+                          <div 
+                            key={bIdx} 
+                            className="py-1.5 px-3 rounded-lg bg-white/70 dark:bg-zinc-900/60 text-center text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 border border-emerald-500/20 shadow-2xs flex items-center justify-center gap-1.5"
+                          >
+                            {btn.type === 'PHONE_NUMBER' ? <Phone className="w-3 h-3" /> :
+                             btn.type === 'URL' ? <ExternalLink className="w-3 h-3" /> :
+                             <MessageSquare className="w-3 h-3" />}
+                            <span>{btn.text}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                  </div>
+
+                </div>
+              </div>
+
+            </div>
+          )}
+
+          {/* Error Message Alert */}
+          {errorMessage && (
+            <div className="p-3 bg-destructive/10 border border-destructive/30 rounded-xl flex items-start space-x-2 text-xs text-destructive">
+              <AlertCircle className="w-4 h-4 text-destructive shrink-0 mt-0.5" />
+              <span>{errorMessage}</span>
+            </div>
+          )}
+
+        </div>
+
+        {/* Modal Footer */}
+        <div className="px-6 py-4 border-t border-border bg-card/70 flex items-center justify-between">
+          <div className="flex items-center space-x-2 text-xs text-muted-foreground">
+            {currentTemplate?.status === 'APPROVED' ? (
+              <span className="flex items-center gap-1 text-emerald-500 font-medium">
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                Template Approved for WhatsApp Delivery
+              </span>
+            ) : (
+              <span className="flex items-center gap-1 text-amber-500 font-medium">
+                <Clock className="w-3.5 h-3.5" />
+                Status: {currentTemplate?.status || 'PENDING'}
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-center space-x-3">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2 text-xs font-medium text-muted-foreground hover:text-foreground hover:bg-muted/60 rounded-xl transition-colors cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={handleSend}
+              disabled={isSending || !currentTemplate}
+              className="px-5 py-2.5 bg-primary hover:brightness-110 text-primary-foreground text-xs font-bold rounded-xl shadow-xs flex items-center space-x-2 transition-all disabled:opacity-50 cursor-pointer"
+            >
+              <Send className="w-3.5 h-3.5" />
+              <span>{isSending ? 'Dispatching...' : 'Send WhatsApp Template'}</span>
+            </button>
+          </div>
+        </div>
+
+      </div>
+
+      {/* Media Picker Modal for optional asset change */}
+      <MediaPickerModal
+        isOpen={isMediaPickerOpen}
+        onClose={() => setIsMediaPickerOpen(false)}
+        onSelect={handleSelectMediaFromLibrary}
+      />
+
+    </div>
+  );
+};

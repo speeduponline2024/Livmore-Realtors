@@ -1,0 +1,414 @@
+import { createClient } from "npm:@supabase/supabase-js@2";
+
+const corsHeaders = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, elevenlabs-signature, *",
+};
+
+// Helper: Robust Datetime Parser with Asia/Kolkata (IST, UTC+05:30) default timezone
+function parseDateToIso(val: unknown, defaultTzOffset = "+05:30"): string | null {
+  if (val === null || val === undefined) return null;
+
+  if (typeof val === "number" || (/^\d{10,13}$/).test(String(val).trim())) {
+    const num = Number(val);
+    const ms = num < 10000000000 ? num * 1000 : num;
+    const d = new Date(ms);
+    return !isNaN(d.getTime()) ? d.toISOString() : null;
+  }
+
+  const str = String(val).trim();
+  if (!str) return null;
+
+  const hasTimezone = /(?:Z|[+-]\d{2}(?::?\d{2})?)$/i.test(str);
+  if (hasTimezone) {
+    const d = new Date(str);
+    if (!isNaN(d.getTime())) return d.toISOString();
+  }
+
+  let normalized = str.replace(/\s+/, "T");
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(normalized)) {
+    normalized += ":00";
+  }
+
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(normalized)) {
+    const withOffset = normalized + defaultTzOffset;
+    const dWithOffset = new Date(withOffset);
+    if (!isNaN(dWithOffset.getTime())) {
+      return dWithOffset.toISOString();
+    }
+  }
+
+  const fallback = new Date(str);
+  return !isNaN(fallback.getTime()) ? fallback.toISOString() : null;
+}
+
+Deno.serve(async (req: Request) => {
+  if (req.method === "OPTIONS") {
+    return new Response("ok", { headers: corsHeaders });
+  }
+
+  const supabaseUrl = Deno.env.get("SUPABASE_URL") || "";
+  const supabaseServiceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
+  const supabase = createClient(supabaseUrl, supabaseServiceKey);
+
+  if (req.method === "POST") {
+    try {
+      let rawBody: any;
+      try {
+        rawBody = await req.json();
+      } catch {
+        rawBody = {};
+      }
+
+      console.log("ElevenLabs Webhook received raw event:", JSON.stringify(rawBody).slice(0, 500));
+
+      // 1. Support direct webhook payload or array-wrapped payload (e.g. from n8n / proxies: [{ body: ... }])
+      const item = Array.isArray(rawBody) ? (rawBody[0]?.body || rawBody[0]) : (rawBody.body || rawBody);
+      const data = item.data || item;
+      const metadata = data.metadata || {};
+      const analysis = data.analysis || {};
+      const dynamicVars = data.conversation_initiation_client_data?.dynamic_variables || metadata.dynamic_variables || {};
+
+      // 2. Extract conversation_id
+      const conversationId = data.conversation_id || 
+                             item.conversation_id || 
+                             dynamicVars.system__conversation_id || 
+                             metadata.phone_call?.call_id || 
+                             data.id;
+
+      console.log(`Processing ElevenLabs Webhook for Conversation ID: ${conversationId}`);
+
+      // 3. Extract phone numbers
+      let toNumber = metadata.phone_call?.external_number || 
+                     metadata.to_number || 
+                     data.user_id || 
+                     dynamicVars.system__called_number || 
+                     dynamicVars.phone_number || 
+                     "";
+
+      const agentNumber = metadata.phone_call?.agent_number || 
+                          dynamicVars.system__caller_id || 
+                          "";
+
+      // 4. Extract call duration and status
+      const durationSecs = metadata.call_duration_secs || data.call_duration_secs || 0;
+      const callSuccessful = analysis.call_successful === "success" || data.status === "done";
+      const status = callSuccessful ? "completed" : (data.status || "failed");
+
+      // 5. Extract transcript
+      const rawTranscript = data.transcript || item.transcript || [];
+      const transcript = Array.isArray(rawTranscript)
+        ? rawTranscript.map((turn: any) => ({
+            role: turn.role,
+            message: turn.message,
+            time: turn.time_in_call_secs ?? turn.time ?? 0,
+          }))
+        : [];
+
+      // 6. Extract call summaries & outcome title
+      const summaryTitle = analysis.call_summary_title || "";
+      const transcriptSummary = analysis.transcript_summary || analysis.call_summary || "";
+      const summary = transcriptSummary || 
+                      summaryTitle || 
+                      (transcript.length > 0 ? `Voice conversation completed (${durationSecs}s)` : "Call concluded.");
+
+      // 7. Extract structured data collection results (flatten { value, rationale } -> value)
+      const dataCollection = analysis.data_collection_results || {};
+      const extractedDataPoints: Record<string, any> = {};
+
+      if (dataCollection && typeof dataCollection === "object") {
+        for (const [key, item] of Object.entries(dataCollection)) {
+          if (!key || key === "first_inquiry") continue;
+          const val = (item && typeof item === "object" && "value" in item) 
+            ? (item as any).value 
+            : item;
+          if (val !== null && val !== undefined && String(val).trim() !== "" && String(val).trim().toLowerCase() !== "null") {
+            extractedDataPoints[key] = typeof val === "string" ? val.trim() : val;
+          }
+        }
+      }
+
+      console.log(`Extracted Data Points from Call:`, JSON.stringify(extractedDataPoints));
+
+      // 8. Match existing call_log by conversation_id or phone number
+      let callLogId: string | null = null;
+      let leadId: string | null = null;
+      let contactId: string | null = null;
+
+      if (conversationId) {
+        const { data: existingLog } = await supabase
+          .from("call_logs")
+          .select("id, lead_id, contact_id")
+          .eq("elevenlabs_conversation_id", conversationId)
+          .maybeSingle();
+
+        if (existingLog) {
+          callLogId = existingLog.id;
+          leadId = existingLog.lead_id;
+          contactId = existingLog.contact_id;
+        }
+      }
+
+      // Fallback: match by phone number if contact/lead not found
+      if (!leadId && toNumber) {
+        const cleanPhone = toNumber.replace(/\D/g, "");
+        const { data: contact } = await supabase
+          .from("contacts")
+          .select("id")
+          .or(`phone_number.eq.${cleanPhone},phone_number.ilike.%${cleanPhone.slice(-10)}%`)
+          .maybeSingle();
+
+        if (contact) {
+          contactId = contact.id;
+          const { data: lead } = await supabase
+            .from("crm_leads")
+            .select("id")
+            .eq("contact_id", contact.id)
+            .maybeSingle();
+          leadId = lead?.id;
+        }
+      }
+
+      // If still no call_log matched, check for the latest in-progress call to this number
+      if (!callLogId && toNumber) {
+        const cleanPhone = toNumber.replace(/\D/g, "");
+        const { data: recentLog } = await supabase
+          .from("call_logs")
+          .select("id, lead_id, contact_id")
+          .or(`to_number.eq.${toNumber},to_number.ilike.%${cleanPhone.slice(-10)}%`)
+          .eq("status", "in-progress")
+          .order("created_at", { ascending: false })
+          .limit(1)
+          .maybeSingle();
+
+        if (recentLog) {
+          callLogId = recentLog.id;
+          leadId = leadId || recentLog.lead_id;
+          contactId = contactId || recentLog.contact_id;
+        }
+      }
+
+      // 9. Fetch Call Recording Audio from ElevenLabs API & Store in Supabase
+      let recordingUrl: string | null = null;
+
+      if (conversationId && (data.has_audio || data.has_user_audio || data.has_response_audio || item.type === "post_call_transcription")) {
+        const { data: elSettings } = await supabase
+          .from("elevenlabs_settings")
+          .select("api_key")
+          .limit(1)
+          .maybeSingle();
+
+        if (elSettings?.api_key) {
+          try {
+            console.log(`Requesting audio recording from ElevenLabs for ${conversationId}...`);
+            const audioRes = await fetch(
+              `https://api.elevenlabs.io/v1/convai/conversations/${conversationId}/audio`,
+              {
+                headers: {
+                  "xi-api-key": elSettings.api_key,
+                  "Accept": "audio/mpeg",
+                },
+              }
+            );
+
+            if (audioRes.ok) {
+              const audioBuffer = await audioRes.arrayBuffer();
+
+              // Ensure Supabase Storage bucket 'call-recordings' exists
+              try {
+                const { data: buckets } = await supabase.storage.listBuckets();
+                if (!buckets?.some((b: any) => b.name === "call-recordings")) {
+                  await supabase.storage.createBucket("call-recordings", { public: true });
+                }
+              } catch (bErr) {
+                console.warn("Storage bucket check:", bErr);
+              }
+
+              // Upload audio file
+              const fileName = `${conversationId}.mp3`;
+              const { error: uploadErr } = await supabase.storage
+                .from("call-recordings")
+                .upload(fileName, audioBuffer, {
+                  contentType: "audio/mpeg",
+                  upsert: true,
+                });
+
+              if (!uploadErr) {
+                const { data: publicUrlData } = supabase.storage
+                  .from("call-recordings")
+                  .getPublicUrl(fileName);
+                recordingUrl = publicUrlData.publicUrl;
+                console.log(`Audio recording successfully saved to Supabase Storage: ${recordingUrl}`);
+              } else {
+                console.warn("Storage upload error, defaulting to proxy streaming URL:", uploadErr);
+                recordingUrl = `${supabaseUrl}/functions/v1/automation-api?action=get_call_audio&conversation_id=${conversationId}`;
+              }
+            } else {
+              console.warn("ElevenLabs audio API returned status:", audioRes.status);
+              recordingUrl = `${supabaseUrl}/functions/v1/automation-api?action=get_call_audio&conversation_id=${conversationId}`;
+            }
+          } catch (audioErr) {
+            console.error("Error retrieving audio from ElevenLabs:", audioErr);
+            recordingUrl = `${supabaseUrl}/functions/v1/automation-api?action=get_call_audio&conversation_id=${conversationId}`;
+          }
+        } else {
+          recordingUrl = `${supabaseUrl}/functions/v1/automation-api?action=get_call_audio&conversation_id=${conversationId}`;
+        }
+      }
+
+      // 10. Prepare comprehensive analysis object for call_logs
+      const analysisToStore = {
+        ...analysis,
+        summary_title: summaryTitle,
+        data_collection_results: dataCollection,
+        extracted_variables: extractedDataPoints,
+        sentiment_analysis: analysis.sentiment_analysis || null,
+        cost_fiat: metadata.cost_fiat || null,
+        termination_reason: metadata.termination_reason || null,
+        agent_id: data.agent_id || null,
+        agent_name: data.agent_name || null,
+        agent_number: agentNumber || null,
+      };
+
+      // 11. Update or Insert call_logs
+      if (callLogId) {
+        await supabase
+          .from("call_logs")
+          .update({
+            elevenlabs_conversation_id: conversationId,
+            status: status,
+            duration_seconds: durationSecs,
+            transcript: transcript,
+            summary: summary,
+            analysis: analysisToStore,
+            recording_url: recordingUrl,
+            call_ended_at: new Date().toISOString(),
+          })
+          .eq("id", callLogId);
+        console.log(`Updated existing call_log ID: ${callLogId}`);
+      } else {
+        const { data: newLog } = await supabase
+          .from("call_logs")
+          .insert({
+            lead_id: leadId || null,
+            contact_id: contactId || null,
+            elevenlabs_conversation_id: conversationId,
+            to_number: toNumber || "Unknown",
+            status: status,
+            duration_seconds: durationSecs,
+            transcript: transcript,
+            summary: summary,
+            analysis: analysisToStore,
+            recording_url: recordingUrl,
+            call_ended_at: new Date().toISOString(),
+          })
+          .select("id")
+          .single();
+        callLogId = newLog?.id || null;
+        console.log(`Inserted new call_log ID: ${callLogId}`);
+      }
+
+      // 12. Update CRM Lead with Call Status & Extracted Data Points
+      if (leadId) {
+        const leadUpdates: Record<string, any> = {
+          call_status: status,
+          updated_at: new Date().toISOString(),
+        };
+
+        // If preferred call time, next call time, or site visit was scheduled during call, update preferred_call_time
+        const rawCallTime = extractedDataPoints.preferred_call_time || extractedDataPoints.call_preferred_time || extractedDataPoints.next_call_time || extractedDataPoints.site_visit_datetime;
+        if (rawCallTime) {
+          const parsedIso = parseDateToIso(rawCallTime);
+          if (parsedIso) {
+            leadUpdates.preferred_call_time = parsedIso;
+            leadUpdates.call_status = "pending";
+          }
+        }
+
+        // Merge all extracted data points into custom_variables
+        if (Object.keys(extractedDataPoints).length > 0) {
+          const { data: curLead } = await supabase
+            .from("crm_leads")
+            .select("custom_variables")
+            .eq("id", leadId)
+            .single();
+          const existingVars = curLead?.custom_variables || {};
+          leadUpdates.custom_variables = { ...existingVars, ...extractedDataPoints };
+        }
+
+        // If lead_stage was extracted, attempt to advance CRM pipeline stage
+        if (extractedDataPoints.lead_stage) {
+          const stageSlug = String(extractedDataPoints.lead_stage).toLowerCase().replace(/[^a-z0-9]/g, "_");
+          const { data: stageMatch } = await supabase
+            .from("crm_stages")
+            .select("id")
+            .or(`slug.ilike.%${stageSlug}%,name.ilike.%${extractedDataPoints.lead_stage}%`)
+            .limit(1)
+            .maybeSingle();
+
+          if (stageMatch?.id) {
+            leadUpdates.stage_id = stageMatch.id;
+          }
+        }
+
+        // If lead_score or priority indicator was provided
+        if (extractedDataPoints.lead_score) {
+          const scoreNum = Number(extractedDataPoints.lead_score);
+          if (!isNaN(scoreNum) && scoreNum >= 75) {
+            leadUpdates.priority = "urgent";
+          } else if (!isNaN(scoreNum) && scoreNum >= 50) {
+            leadUpdates.priority = "high";
+          }
+        }
+
+        await supabase
+          .from("crm_leads")
+          .update(leadUpdates)
+          .eq("id", leadId);
+
+        // 13. Create concise activity note in crm_notes
+        const callTimeStr = new Date().toLocaleString("en-US", {
+          timeZone: "Asia/Kolkata",
+          dateStyle: "medium",
+          timeStyle: "short",
+        });
+        const durationText = durationSecs > 0 
+          ? `${Math.floor(durationSecs / 60)}m ${durationSecs % 60}s` 
+          : `${durationSecs}s`;
+        const outcomeText = summaryTitle || (status === "done" ? "Completed" : status.toUpperCase());
+
+        const noteContent = `📞 AI Voice Call completed at ${callTimeStr} (Duration: ${durationText}). Outcome: ${outcomeText}`;
+
+        await supabase.from("crm_notes").insert({
+          lead_id: leadId,
+          author_name: data.agent_name || "ElevenLabs AI Agent",
+          content: noteContent.trim(),
+        });
+      }
+
+      return new Response(
+        JSON.stringify({ 
+          success: true, 
+          conversation_id: conversationId,
+          call_log_id: callLogId,
+          status: status,
+          recording_url: recordingUrl,
+          extracted_data_points: extractedDataPoints
+        }), 
+        {
+          status: 200,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        }
+      );
+    } catch (err: unknown) {
+      const errorMessage = err instanceof Error ? err.message : "Internal error";
+      console.error("Error processing ElevenLabs webhook:", err);
+      return new Response(JSON.stringify({ error: errorMessage }), {
+        status: 500,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+  }
+
+  return new Response("Method Not Allowed", { status: 405 });
+});

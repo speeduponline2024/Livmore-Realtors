@@ -1,0 +1,2120 @@
+import { createClient } from "npm:@supabase/supabase-js@2";
+
+const corsHeaders = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-api-key, x-phone-number, x-mobile-number, x-phone, x-action, x-stage-slug, x-stage-id, x-lead-id, phone-number, mobile-number, *",
+};
+
+Deno.serve(async (req: Request) => {
+  if (req.method === "OPTIONS") {
+    return new Response("ok", { headers: corsHeaders });
+  }
+
+  const supabaseUrl = Deno.env.get("SUPABASE_URL") || "";
+  const supabaseServiceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
+  const supabase = createClient(supabaseUrl, supabaseServiceKey);
+
+  const reqUrl = new URL(req.url);
+  const queryAction = reqUrl.searchParams.get("action");
+
+  // Stream Audio Recording (Publicly streamable for valid conversation_id)
+  if (queryAction === "get_call_audio" || req.headers.get("x-action") === "get_call_audio") {
+    const conversationId = reqUrl.searchParams.get("conversation_id");
+    if (!conversationId) {
+      return new Response(JSON.stringify({ error: "Missing conversation_id query parameter" }), {
+        status: 400,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
+    const { data: elSettings } = await supabase
+      .from("elevenlabs_settings")
+      .select("api_key")
+      .limit(1)
+      .maybeSingle();
+
+    if (!elSettings?.api_key) {
+      return new Response(JSON.stringify({ error: "ElevenLabs API key not configured" }), {
+        status: 400,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
+    const audioRes = await fetch(
+      `https://api.elevenlabs.io/v1/convai/conversations/${conversationId}/audio`,
+      {
+        headers: {
+          "xi-api-key": elSettings.api_key,
+          "Accept": "audio/mpeg",
+        },
+      }
+    );
+
+    if (!audioRes.ok) {
+      return new Response(JSON.stringify({ error: "Call recording not found or still processing" }), {
+        status: audioRes.status,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
+    return new Response(audioRes.body, {
+      status: 200,
+      headers: {
+        ...corsHeaders,
+        "Content-Type": "audio/mpeg",
+        "Cache-Control": "public, max-age=86400",
+      },
+    });
+  }
+
+  // Helper: Robust Datetime Parser with Asia/Kolkata (IST, UTC+05:30) default timezone
+  function parseDateToIso(val: unknown, defaultTzOffset = "+05:30"): string | null {
+    if (val === null || val === undefined) return null;
+
+    // 1. Numeric timestamp (seconds or milliseconds)
+    if (typeof val === "number" || (/^\d{10,13}$/).test(String(val).trim())) {
+      const num = Number(val);
+      const ms = num < 10000000000 ? num * 1000 : num;
+      const d = new Date(ms);
+      return !isNaN(d.getTime()) ? d.toISOString() : null;
+    }
+
+    const str = String(val).trim();
+    if (!str) return null;
+
+    // 2. If string already has explicit timezone (Z, +05:30, -04:00, etc.)
+    const hasTimezone = /(?:Z|[+-]\d{2}(?::?\d{2})?)$/i.test(str);
+    if (hasTimezone) {
+      const d = new Date(str);
+      if (!isNaN(d.getTime())) return d.toISOString();
+    }
+
+    // 3. String without timezone: e.g. "2026-09-20 13:15:00" or "2026-09-20T13:15:00"
+    let normalized = str.replace(/\s+/, "T");
+
+    // If "yyyy-MM-ddTHH:mm" without seconds, add ":00"
+    if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(normalized)) {
+      normalized += ":00";
+    }
+
+    // Match ISO datetime without timezone and append default Indian Standard Time (+05:30)
+    if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(normalized)) {
+      const withOffset = normalized + defaultTzOffset;
+      const dWithOffset = new Date(withOffset);
+      if (!isNaN(dWithOffset.getTime())) {
+        return dWithOffset.toISOString();
+      }
+    }
+
+    // Fallback standard parsing
+    const fallback = new Date(str);
+    return !isNaN(fallback.getTime()) ? fallback.toISOString() : null;
+  }
+
+  // Helper: Retrieve all call logs and generate consolidated multi-call summary
+  async function handleGetCallHistory(rawPhone: string | null | undefined) {
+    if (!rawPhone) {
+      return new Response(JSON.stringify({ 
+        error: "Missing phone or phone_number parameter. Please pass ?phone=... in the URL query." 
+      }), {
+        status: 400,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
+    const cleanPhone = String(rawPhone).replace(/\D/g, "");
+    const last10 = cleanPhone.slice(-10);
+
+    // 1. Check for contact and lead matching this number
+    let contactId: string | null = null;
+    let leadId: string | null = null;
+
+    if (cleanPhone) {
+      const { data: contact } = await supabase
+        .from("contacts")
+        .select("id")
+        .or(`phone_number.eq.${cleanPhone},phone_number.ilike.%${last10}%`)
+        .maybeSingle();
+
+      if (contact) {
+        contactId = contact.id;
+        const { data: lead } = await supabase
+          .from("crm_leads")
+          .select("id")
+          .eq("contact_id", contact.id)
+          .maybeSingle();
+        leadId = lead?.id || null;
+      }
+    }
+
+    // 2. Fetch all call logs for this lead or phone number, ordered chronologically
+    let query = supabase
+      .from("call_logs")
+      .select("id, to_number, status, duration_seconds, transcript, summary, recording_url, created_at, call_started_at, elevenlabs_conversation_id")
+      .order("created_at", { ascending: true });
+
+    if (contactId && leadId) {
+      query = query.or(`to_number.eq.${cleanPhone},to_number.ilike.%${last10}%,contact_id.eq.${contactId},lead_id.eq.${leadId}`);
+    } else if (contactId) {
+      query = query.or(`to_number.eq.${cleanPhone},to_number.ilike.%${last10}%,contact_id.eq.${contactId}`);
+    } else {
+      query = query.or(`to_number.eq.${cleanPhone},to_number.ilike.%${last10}%`);
+    }
+
+    const { data: calls, error: callsError } = await query;
+
+    if (callsError) {
+      console.error("Error fetching call logs:", callsError);
+      return new Response(JSON.stringify({ 
+        error: "Failed to fetch call history", 
+        details: callsError.message 
+      }), {
+        status: 500,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
+    if (!calls || calls.length === 0) {
+      const noCallsMsg = "No calls have happened yet";
+      return new Response(JSON.stringify({
+        success: true,
+        phone_number: cleanPhone,
+        total_calls: 0,
+        call_history_summary: noCallsMsg,
+        call_summary: noCallsMsg,
+        call_history: noCallsMsg,
+        calls: [],
+      }), {
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
+    // 3. Format calls into structured list and consolidated string
+    const formattedCalls = calls.map((c: any, index: number) => {
+      const callNum = index + 1;
+      const dateStr = c.call_started_at || c.created_at;
+      let formattedDate = dateStr;
+      try {
+        formattedDate = new Date(dateStr).toLocaleString("en-US", {
+          timeZone: "Asia/Kolkata",
+          month: "short",
+          day: "numeric",
+          year: "numeric",
+          hour: "numeric",
+          minute: "2-digit",
+          hour12: true,
+        });
+      } catch {
+        // fallback
+      }
+
+      const status = c.status || "unknown";
+      const duration = c.duration_seconds != null ? `${c.duration_seconds}s` : "0s";
+
+      let summaryText = c.summary?.trim();
+      if (!summaryText && Array.isArray(c.transcript) && c.transcript.length > 0) {
+        summaryText = c.transcript
+          .map((t: any) => `${t.role === 'agent' ? 'AI' : 'Lead'}: ${t.message}`)
+          .slice(0, 4)
+          .join(" | ");
+      }
+      if (!summaryText) {
+        summaryText = status === "completed" ? "Call completed with no summary available." : `Call ended with status: ${status}.`;
+      }
+
+      return {
+        call_number: callNum,
+        id: c.id,
+        date_time: dateStr,
+        formatted_date: formattedDate,
+        status,
+        duration_seconds: c.duration_seconds || 0,
+        summary: summaryText,
+        recording_url: c.recording_url || (c.elevenlabs_conversation_id ? `${supabaseUrl}/functions/v1/automation-api?action=get_call_audio&conversation_id=${c.elevenlabs_conversation_id}` : null),
+      };
+    });
+
+    const consolidatedSummary = formattedCalls.map((c: any) => 
+      `Call ${c.call_number} (${c.formatted_date}):\nStatus: ${c.status} | Duration: ${c.duration_seconds}s\nSummary: ${c.summary}`
+    ).join("\n\n");
+
+    return new Response(JSON.stringify({
+      success: true,
+      phone_number: cleanPhone,
+      total_calls: formattedCalls.length,
+      call_history_summary: consolidatedSummary,
+      call_summary: consolidatedSummary,
+      call_history: consolidatedSummary,
+      calls: formattedCalls,
+    }), {
+      headers: { ...corsHeaders, "Content-Type": "application/json" },
+    });
+  }
+
+  // Direct GET request for call history
+  const queryPhone = reqUrl.searchParams.get("phone") || 
+                     reqUrl.searchParams.get("phone_number") || 
+                     reqUrl.searchParams.get("mobile") || 
+                     reqUrl.searchParams.get("mobile_number") || 
+                     reqUrl.searchParams.get("number");
+
+  if (queryAction === "get_call_history" || req.headers.get("x-action") === "get_call_history" || (req.method === "GET" && Boolean(queryPhone))) {
+    const rawPhone = queryPhone || 
+                     req.headers.get("x-phone-number") || 
+                     req.headers.get("x-mobile-number") || 
+                     req.headers.get("phone-number") || 
+                     req.headers.get("mobile-number") ||
+                     req.headers.get("x-phone");
+    return await handleGetCallHistory(rawPhone);
+  }
+
+  try {
+    const apiKey = req.headers.get("x-api-key") || reqUrl.searchParams.get("api_key") || reqUrl.searchParams.get("apiKey");
+    const headerPhone = req.headers.get("x-phone-number") || 
+                        req.headers.get("x-mobile-number") || 
+                        req.headers.get("x-phone") || 
+                        req.headers.get("phone-number") || 
+                        req.headers.get("mobile-number");
+    const headerAction = req.headers.get("x-action") || req.headers.get("action");
+    const headerStageSlug = req.headers.get("x-stage-slug") || req.headers.get("stage-slug");
+    const headerStageId = req.headers.get("x-stage-id") || req.headers.get("stage-id");
+    const headerLeadId = req.headers.get("x-lead-id") || req.headers.get("lead-id");
+
+    // Fetch automation settings for API key validation
+    const { data: autoSettings } = await supabase
+      .from("automation_settings")
+      .select("inbound_api_key")
+      .limit(1)
+      .maybeSingle();
+
+    // Authenticate: allow Supabase JWTs or external Inbound API Key
+    const authHeader = req.headers.get("authorization") || "";
+    const bearerToken = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+    const supabaseAnonKey = Deno.env.get("SUPABASE_ANON_KEY") || "";
+    const supabaseServiceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
+    const isServiceOrAnon = (bearerToken && (bearerToken === supabaseAnonKey || bearerToken === supabaseServiceKey || bearerToken.includes("eyJ")));
+
+    const validApiKey = autoSettings?.inbound_api_key || "livmore_api_secret_default";
+    const providedKey = apiKey || (bearerToken && !isServiceOrAnon ? bearerToken : null);
+
+    const isAuthorized = isServiceOrAnon || (providedKey && (providedKey === validApiKey || providedKey === autoSettings?.inbound_api_key));
+
+    if (!isAuthorized) {
+      return new Response(JSON.stringify({ error: "Unauthorized: Invalid or missing X-API-Key" }), {
+        status: 401,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
+    // Fetch Meta credentials
+    const { data: metaSettings } = await supabase
+      .from("meta_settings")
+      .select("*")
+      .limit(1)
+      .maybeSingle();
+
+    let body: Record<string, any> = {};
+    try {
+      body = await req.json();
+    } catch {
+      body = {};
+    }
+
+    const action = body.action || headerAction || (headerPhone || headerLeadId ? "update_lead" : undefined);
+
+    // Action: Test Inbound API Authentication
+    if (action === "test_inbound" || action === "ping_inbound") {
+      return new Response(JSON.stringify({ 
+        success: true, 
+        message: "Inbound API authentication verified. Ready to receive outside agent requests.",
+        authenticated_at: new Date().toISOString()
+      }), {
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
+    // Action 0: Get Call History
+    if (action === "get_call_history") {
+      const targetPhone = body.phone_number || body.phone || body.mobile || body.mobile_number || queryPhone || headerPhone;
+      return await handleGetCallHistory(targetPhone);
+    }
+
+    // Action 1: Test Connection
+    if (action === "test_connection") {
+      const phoneNumberId = body.phone_number_id || metaSettings?.phone_number_id;
+      const accessToken = body.access_token || metaSettings?.access_token;
+
+      if (!phoneNumberId || !accessToken) {
+        return new Response(JSON.stringify({ error: "Missing Phone Number ID or Access Token" }), {
+          status: 400,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      const metaRes = await fetch(`https://graph.facebook.com/v21.0/${phoneNumberId}`, {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
+
+      const metaData = await metaRes.json();
+
+      if (!metaRes.ok) {
+        return new Response(JSON.stringify({ success: false, error: metaData.error?.message || "Failed to connect to Meta" }), {
+          status: 400,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      await supabase
+        .from("meta_settings")
+        .update({
+          is_connected: true,
+          phone_number: metaData.display_phone_number || null,
+          business_name: metaData.verified_name || metaSettings?.business_name,
+        })
+        .eq("id", metaSettings?.id);
+
+      return new Response(JSON.stringify({ success: true, details: metaData }), {
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
+    // Action 2: Get WhatsApp Templates
+    if (action === "get_templates") {
+      const wabaId = body.waba_id || metaSettings?.waba_id;
+      const accessToken = body.access_token || metaSettings?.access_token;
+
+      if (!wabaId || !accessToken) {
+        return new Response(JSON.stringify({ error: "Missing WABA ID or Access Token in meta_settings" }), {
+          status: 400,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      try {
+        const allTemplates: any[] = [];
+        let nextUrl: string | null = `https://graph.facebook.com/v21.0/${wabaId}/message_templates?limit=100`;
+        let pagesCount = 0;
+        const maxPages = 15; // Support up to 1500 templates
+
+        while (nextUrl && pagesCount < maxPages) {
+          pagesCount++;
+          const metaRes = await fetch(nextUrl, {
+            headers: { Authorization: `Bearer ${accessToken}` },
+          });
+
+          const metaData = await metaRes.json();
+
+          if (!metaRes.ok) {
+            const errorMsg = metaData.error?.message || "Failed to fetch templates from Meta Cloud API";
+            return new Response(JSON.stringify({ 
+              error: errorMsg,
+              code: metaData.error?.code,
+              type: metaData.error?.type,
+              error_subcode: metaData.error?.error_subcode,
+              fbtrace_id: metaData.error?.fbtrace_id
+            }), {
+              status: 400,
+              headers: { ...corsHeaders, "Content-Type": "application/json" },
+            });
+          }
+
+          if (Array.isArray(metaData.data)) {
+            allTemplates.push(...metaData.data);
+          }
+
+          nextUrl = metaData.paging?.next || null;
+        }
+
+        return new Response(JSON.stringify({ 
+          success: true, 
+          templates: allTemplates,
+          total: allTemplates.length 
+        }), {
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      } catch (fetchErr: any) {
+        return new Response(JSON.stringify({ error: fetchErr.message || "Network error fetching templates" }), {
+          status: 500,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+    }
+
+    // Action: Upload Media to Supabase Storage
+    if (action === "upload_media") {
+      try {
+        const { data: buckets } = await supabase.storage.listBuckets();
+        if (!buckets?.some((b: any) => b.name === "media")) {
+          await supabase.storage.createBucket("media", { public: true });
+        }
+
+        const { file_base64, file_name, file_type } = body;
+        if (!file_base64 || !file_name) {
+          return new Response(JSON.stringify({ error: "Missing file_base64 or file_name" }), {
+            status: 400,
+            headers: { ...corsHeaders, "Content-Type": "application/json" },
+          });
+        }
+
+        const rawBase64 = file_base64.includes(",") ? file_base64.split(",")[1] : file_base64;
+        const binaryString = atob(rawBase64);
+        const bytes = new Uint8Array(binaryString.length);
+        for (let i = 0; i < binaryString.length; i++) {
+          bytes[i] = binaryString.charCodeAt(i);
+        }
+
+        const cleanName = file_name.replace(/[^a-zA-Z0-9._-]/g, "_");
+        const filePath = `${Date.now()}_${cleanName}`;
+
+        const { error: uploadErr } = await supabase.storage
+          .from("media")
+          .upload(filePath, bytes, {
+            contentType: file_type || "application/octet-stream",
+            upsert: true,
+          });
+
+        if (uploadErr) {
+          return new Response(JSON.stringify({ error: uploadErr.message }), {
+            status: 500,
+            headers: { ...corsHeaders, "Content-Type": "application/json" },
+          });
+        }
+
+        const { data: publicData } = supabase.storage.from("media").getPublicUrl(filePath);
+
+        return new Response(
+          JSON.stringify({
+            success: true,
+            url: publicData.publicUrl,
+            name: file_name,
+            path: filePath,
+            size: bytes.length,
+            type: file_type || "application/octet-stream",
+            created_at: new Date().toISOString(),
+          }),
+          {
+            headers: { ...corsHeaders, "Content-Type": "application/json" },
+          }
+        );
+      } catch (err: any) {
+        return new Response(JSON.stringify({ error: err.message || "Upload failed" }), {
+          status: 500,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+    }
+
+    // Action: List Media from Supabase Storage
+    if (action === "list_media") {
+      try {
+        const { data: buckets } = await supabase.storage.listBuckets();
+        if (!buckets?.some((b: any) => b.name === "media")) {
+          await supabase.storage.createBucket("media", { public: true });
+        }
+
+        const { data: files, error: listErr } = await supabase.storage
+          .from("media")
+          .list("", { sortBy: { column: "created_at", order: "desc" }, limit: 100 });
+
+        if (listErr) {
+          return new Response(JSON.stringify({ error: listErr.message }), {
+            status: 500,
+            headers: { ...corsHeaders, "Content-Type": "application/json" },
+          });
+        }
+
+        const mediaList = (files || [])
+          .filter((f: any) => f.name && f.name !== ".emptyFolderPlaceholder")
+          .map((f: any) => {
+            const { data: publicData } = supabase.storage.from("media").getPublicUrl(f.name);
+            return {
+              id: f.id || f.name,
+              name: f.name.replace(/^\d+_/, ""),
+              full_path: f.name,
+              url: publicData.publicUrl,
+              size: f.metadata?.size || 0,
+              type: f.metadata?.mimetype || "application/octet-stream",
+              created_at: f.created_at || new Date().toISOString(),
+            };
+          });
+
+        return new Response(JSON.stringify({ success: true, media: mediaList }), {
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      } catch (err: any) {
+        return new Response(JSON.stringify({ error: err.message || "List media failed" }), {
+          status: 500,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+    }
+
+    // Action: Delete Media from Supabase Storage
+    if (action === "delete_media") {
+      try {
+        const { file_path } = body;
+        if (!file_path) {
+          return new Response(JSON.stringify({ error: "Missing file_path" }), {
+            status: 400,
+            headers: { ...corsHeaders, "Content-Type": "application/json" },
+          });
+        }
+
+        const { error: delErr } = await supabase.storage.from("media").remove([file_path]);
+        if (delErr) {
+          return new Response(JSON.stringify({ error: delErr.message }), {
+            status: 500,
+            headers: { ...corsHeaders, "Content-Type": "application/json" },
+          });
+        }
+
+        return new Response(JSON.stringify({ success: true }), {
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      } catch (err: any) {
+        return new Response(JSON.stringify({ error: err.message || "Delete media failed" }), {
+          status: 500,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+    }
+
+    // Action 3: Send Message (Text or Media Attachment)
+    if (action === "send_message") {
+      const phone_number = body.phone_number || headerPhone;
+      const message = body.message || "";
+      const media_url = body.media_url || null;
+      const media_type = body.media_type || null;
+      const filename = body.filename || null;
+
+      if (!phone_number || (!message && !media_url)) {
+        return new Response(JSON.stringify({ error: "Missing phone_number or message/media" }), {
+          status: 400,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      const cleanPhone = phone_number.replace(/\D/g, "");
+      const phoneNumberId = metaSettings?.phone_number_id;
+      const accessToken = metaSettings?.access_token;
+
+      if (!phoneNumberId || !accessToken) {
+        return new Response(JSON.stringify({ error: "Meta settings not configured" }), {
+          status: 400,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      // Determine WhatsApp message type
+      let waMediaType: "text" | "document" | "image" | "video" | "audio" = "text";
+      if (media_url) {
+        const mime = (media_type || "").toLowerCase();
+        const url = (media_url || "").toLowerCase();
+        if (mime.includes("pdf") || mime.includes("document") || mime.includes("word") || mime.includes("sheet") || url.endsWith(".pdf") || url.endsWith(".doc") || url.endsWith(".docx") || url.endsWith(".xlsx")) {
+          waMediaType = "document";
+        } else if (mime.startsWith("image/") || url.endsWith(".jpg") || url.endsWith(".jpeg") || url.endsWith(".png") || url.endsWith(".webp") || url.endsWith(".gif")) {
+          waMediaType = "image";
+        } else if (mime.startsWith("video/") || url.endsWith(".mp4") || url.endsWith(".3gp") || url.endsWith(".mov")) {
+          waMediaType = "video";
+        } else if (mime.startsWith("audio/") || url.endsWith(".mp3") || url.endsWith(".aac") || url.endsWith(".m4a") || url.endsWith(".ogg") || url.endsWith(".wav")) {
+          waMediaType = "audio";
+        } else {
+          waMediaType = "document";
+        }
+      }
+
+      let metaPayload: any;
+      if (waMediaType === "text") {
+        metaPayload = {
+          messaging_product: "whatsapp",
+          recipient_type: "individual",
+          to: cleanPhone,
+          type: "text",
+          text: { preview_url: false, body: message },
+        };
+      } else if (waMediaType === "document") {
+        metaPayload = {
+          messaging_product: "whatsapp",
+          recipient_type: "individual",
+          to: cleanPhone,
+          type: "document",
+          document: {
+            link: media_url,
+            caption: message || undefined,
+            filename: filename || "document.pdf",
+          },
+        };
+      } else if (waMediaType === "image") {
+        metaPayload = {
+          messaging_product: "whatsapp",
+          recipient_type: "individual",
+          to: cleanPhone,
+          type: "image",
+          image: {
+            link: media_url,
+            caption: message || undefined,
+          },
+        };
+      } else if (waMediaType === "video") {
+        metaPayload = {
+          messaging_product: "whatsapp",
+          recipient_type: "individual",
+          to: cleanPhone,
+          type: "video",
+          video: {
+            link: media_url,
+            caption: message || undefined,
+          },
+        };
+      } else if (waMediaType === "audio") {
+        metaPayload = {
+          messaging_product: "whatsapp",
+          recipient_type: "individual",
+          to: cleanPhone,
+          type: "audio",
+          audio: {
+            link: media_url,
+          },
+        };
+      }
+
+      // Call Meta Graph API
+      const metaRes = await fetch(`https://graph.facebook.com/v21.0/${phoneNumberId}/messages`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(metaPayload),
+      });
+
+      const metaData = await metaRes.json();
+
+      if (!metaRes.ok) {
+        return new Response(JSON.stringify({ success: false, error: metaData.error?.message || "Meta API Error" }), {
+          status: 400,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      const wamid = metaData.messages?.[0]?.id;
+
+      // Upsert contact
+      const { data: contact } = await supabase
+        .from("contacts")
+        .upsert({ phone_number: cleanPhone, last_message_at: new Date().toISOString() }, { onConflict: "phone_number" })
+        .select()
+        .single();
+
+      // Upsert conversation
+      const now = new Date().toISOString();
+      const lastText = waMediaType === "text" 
+        ? message 
+        : (message ? `📎 ${message}` : `📎 ${filename || waMediaType}`);
+
+      const { data: existingConv } = await supabase
+        .from("conversations")
+        .select("id")
+        .eq("contact_id", contact.id)
+        .maybeSingle();
+
+      let convId = existingConv?.id;
+      if (!existingConv) {
+        const { data: newConv } = await supabase
+          .from("conversations")
+          .insert({
+            contact_id: contact.id,
+            last_message_text: lastText,
+            last_message_at: now,
+            status: "open",
+          })
+          .select("id")
+          .single();
+        convId = newConv?.id;
+      } else {
+        await supabase
+          .from("conversations")
+          .update({ last_message_text: lastText, last_message_at: now })
+          .eq("id", existingConv.id);
+      }
+
+      // Record outbound message
+      const { data: savedMsg } = await supabase
+        .from("messages")
+        .insert({
+          conversation_id: convId,
+          contact_id: contact.id,
+          meta_message_id: wamid,
+          direction: "outbound",
+          sender_type: "agent",
+          message_type: waMediaType,
+          body: message || filename || `Sent ${waMediaType}`,
+          media_url: media_url || null,
+          media_type: media_type || null,
+          status: "sent",
+        })
+        .select()
+        .single();
+
+      return new Response(JSON.stringify({ success: true, message: savedMsg, meta: metaData }), {
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
+    // Action 4: Send Template Message (with Locked Media Header & Dynamic Variable support)
+    if (action === "send_template") {
+      const phone_number = body.phone_number || headerPhone;
+      const { 
+        template_name, 
+        language_code = "en_US", 
+        components = [] 
+      } = body;
+
+      if (!phone_number || !template_name) {
+        return new Response(JSON.stringify({ error: "Missing phone_number or template_name" }), {
+          status: 400,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      const cleanPhone = phone_number.replace(/\D/g, "");
+      const phoneNumberId = metaSettings?.phone_number_id;
+      const accessToken = metaSettings?.access_token;
+
+      if (!phoneNumberId || !accessToken) {
+        return new Response(JSON.stringify({ error: "Meta credentials not configured" }), {
+          status: 400,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      // Resolve header media and parameters dynamically
+      const finalHeaderType = (body.header_type || "NONE").toUpperCase();
+      const finalMediaUrl = body.header_media_url || body.media_url || null;
+      const finalFilename = body.header_filename || body.filename || "Document.pdf";
+
+      // 2. Resolve body variables & components
+      let resolvedComponents: Array<Record<string, unknown>> = Array.isArray(components) && components.length > 0 ? [...components] : [];
+
+      if (resolvedComponents.length === 0) {
+        // Build components automatically from variables and locked media
+
+        // A. Header Component (Image, Document, Video)
+        if (finalMediaUrl && (finalHeaderType === "IMAGE" || finalHeaderType === "DOCUMENT" || finalHeaderType === "VIDEO")) {
+          if (finalHeaderType === "IMAGE") {
+            resolvedComponents.push({
+              type: "header",
+              parameters: [
+                {
+                  type: "image",
+                  image: { link: finalMediaUrl },
+                },
+              ],
+            });
+          } else if (finalHeaderType === "DOCUMENT") {
+            resolvedComponents.push({
+              type: "header",
+              parameters: [
+                {
+                  type: "document",
+                  document: {
+                    link: finalMediaUrl,
+                    filename: finalFilename,
+                  },
+                },
+              ],
+            });
+          } else if (finalHeaderType === "VIDEO") {
+            resolvedComponents.push({
+              type: "header",
+              parameters: [
+                {
+                  type: "video",
+                  video: { link: finalMediaUrl },
+                },
+              ],
+            });
+          }
+        }
+
+        // B. Body Component with dynamic variable tokens
+        const rawVars = body.variables || body.params || body.parameters || lockedConfig.default_variables || {};
+        const paramList: Array<{ type: string; text: string }> = [];
+
+        if (Array.isArray(rawVars)) {
+          rawVars.forEach((val) => {
+            paramList.push({ type: "text", text: String(val ?? "") });
+          });
+        } else if (typeof rawVars === "object" && rawVars !== null) {
+          const keys = Object.keys(rawVars).sort((a, b) => {
+            const numA = parseInt(a, 10);
+            const numB = parseInt(b, 10);
+            if (!isNaN(numA) && !isNaN(numB)) return numA - numB;
+            return a.localeCompare(b);
+          });
+          keys.forEach((k) => {
+            paramList.push({ type: "text", text: String(rawVars[k] ?? "") });
+          });
+        }
+
+        if (paramList.length > 0) {
+          resolvedComponents.push({
+            type: "body",
+            parameters: paramList,
+          });
+        }
+      } else {
+        // If caller passed low-level components, check if header is missing and attach locked media
+        const hasHeaderComp = resolvedComponents.some((c: any) => c.type?.toLowerCase() === "header");
+        if (!hasHeaderComp && finalMediaUrl && (finalHeaderType === "IMAGE" || finalHeaderType === "DOCUMENT" || finalHeaderType === "VIDEO")) {
+          if (finalHeaderType === "IMAGE") {
+            resolvedComponents.unshift({
+              type: "header",
+              parameters: [{ type: "image", image: { link: finalMediaUrl } }],
+            });
+          } else if (finalHeaderType === "DOCUMENT") {
+            resolvedComponents.unshift({
+              type: "header",
+              parameters: [{ type: "document", document: { link: finalMediaUrl, filename: finalFilename } }],
+            });
+          } else if (finalHeaderType === "VIDEO") {
+            resolvedComponents.unshift({
+              type: "header",
+              parameters: [{ type: "video", video: { link: finalMediaUrl } }],
+            });
+          }
+        }
+      }
+
+      const payload: Record<string, unknown> = {
+        messaging_product: "whatsapp",
+        recipient_type: "individual",
+        to: cleanPhone,
+        type: "template",
+        template: {
+          name: template_name,
+          language: { code: language_code },
+        },
+      };
+
+      if (resolvedComponents.length > 0) {
+        (payload.template as Record<string, unknown>).components = resolvedComponents;
+      }
+
+      const metaRes = await fetch(`https://graph.facebook.com/v21.0/${phoneNumberId}/messages`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(payload),
+      });
+
+      const metaData = await metaRes.json();
+
+      if (!metaRes.ok) {
+        return new Response(JSON.stringify({ 
+          success: false, 
+          error: metaData.error?.message || "Template send error",
+          meta_details: metaData 
+        }), {
+          status: 400,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      const wamid = metaData.messages?.[0]?.id;
+
+      // Upsert contact & conversation
+      const { data: contact } = await supabase
+        .from("contacts")
+        .upsert({ phone_number: cleanPhone, last_message_at: new Date().toISOString() }, { onConflict: "phone_number" })
+        .select()
+        .single();
+
+      const { data: existingConv } = await supabase
+        .from("conversations")
+        .select("id")
+        .eq("contact_id", contact.id)
+        .maybeSingle();
+
+      let convId = existingConv?.id;
+      if (!convId) {
+        const { data: newConv } = await supabase
+          .from("conversations")
+          .insert({ contact_id: contact.id, last_message_text: `[Template: ${template_name}]`, status: "open" })
+          .select("id")
+          .single();
+        convId = newConv?.id;
+      } else {
+        await supabase
+          .from("conversations")
+          .update({ last_message_text: `[Template: ${template_name}]`, last_message_at: new Date().toISOString() })
+          .eq("id", convId);
+      }
+
+      await supabase.from("messages").insert({
+        conversation_id: convId,
+        contact_id: contact.id,
+        meta_message_id: wamid,
+        direction: "outbound",
+        sender_type: "agent",
+        message_type: "template",
+        body: `[Template: ${template_name}]`,
+        media_url: finalMediaUrl || null,
+        media_type: finalHeaderType !== "NONE" ? finalHeaderType.toLowerCase() : null,
+        template_name: template_name,
+        template_data: { 
+          template_name,
+          language_code,
+          components: resolvedComponents,
+          header_media_url: finalMediaUrl,
+          header_filename: finalFilename,
+          variables: body.variables || null
+        },
+        status: "sent",
+      });
+
+      return new Response(JSON.stringify({ 
+        success: true, 
+        meta: metaData, 
+        template_name, 
+        locked_media_attached: Boolean(finalMediaUrl),
+        resolved_components: resolvedComponents 
+      }), {
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
+    // Action 4B: Trigger Smart Follow-up Webhook to n8n AI Agent
+    if (action === "trigger_followup_webhook" || action === "dispatch_followup") {
+      const phone_number = body.phone_number || headerPhone;
+      const lead_id = body.lead_id || headerLeadId;
+      const targetWebhookUrl = body.webhook_url || autoSettings?.outbound_webhook_url;
+      const anchor_type = body.anchor_type || "preferred_call_time";
+      const step_number = body.step_number || 1;
+      const elapsed_text = body.elapsed_text || "1 Day";
+
+      if (!phone_number && !lead_id) {
+        return new Response(JSON.stringify({ error: "Missing phone_number or lead_id" }), {
+          status: 400,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      const cleanPhone = phone_number ? String(phone_number).replace(/\D/g, "") : "";
+      const last10 = cleanPhone.slice(-10);
+
+      // 1. Resolve Contact
+      let contact: any = null;
+      if (cleanPhone) {
+        const { data: cData } = await supabase
+          .from("contacts")
+          .select("*")
+          .or(`phone_number.eq.${cleanPhone},phone_number.ilike.%${last10}%`)
+          .maybeSingle();
+        contact = cData;
+      }
+
+      // 2. Resolve Lead
+      let lead: any = null;
+      if (lead_id) {
+        const { data: lData } = await supabase
+          .from("crm_leads")
+          .select("*, contact:contacts(*), stage:crm_stages(*)")
+          .eq("id", lead_id)
+          .maybeSingle();
+        lead = lData;
+        if (!contact && lead?.contact) contact = lead.contact;
+      } else if (contact) {
+        const { data: lData } = await supabase
+          .from("crm_leads")
+          .select("*, stage:crm_stages(*)")
+          .eq("contact_id", contact.id)
+          .maybeSingle();
+        lead = lData;
+      }
+
+      if (!contact && !lead) {
+        return new Response(JSON.stringify({ error: "Contact or Lead not found" }), {
+          status: 404,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      // 3. Retrieve All Messages for this contact
+      let messages: any[] = [];
+      if (contact?.id) {
+        const { data: mData } = await supabase
+          .from("messages")
+          .select("*")
+          .eq("contact_id", contact.id)
+          .order("created_at", { ascending: true })
+          .limit(100);
+        messages = mData || [];
+      }
+
+      // Format all_conversation string
+      const allConversation = messages.length > 0
+        ? messages.map((m: any) => {
+            let timeStr = m.created_at;
+            try {
+              timeStr = new Date(m.created_at).toLocaleString("en-IN", {
+                month: "short",
+                day: "numeric",
+                hour: "2-digit",
+                minute: "2-digit",
+                hour12: true,
+              });
+            } catch {
+              // fallback
+            }
+            const role = m.direction === "inbound"
+              ? "Customer"
+              : m.message_type === "template"
+              ? `Template (${m.template_name || "Approved"})`
+              : "AI Agent / Team";
+            const content = m.body || (m.media_url ? `[Attachment: ${m.media_type || "Media"}]` : "");
+            return `[${timeStr}] ${role}: ${content}`;
+          }).join("\n")
+        : "No conversation messages recorded yet.";
+
+      // 4. Retrieve Call Logs for this lead/contact
+      let calls: any[] = [];
+      let callQuery = supabase
+        .from("call_logs")
+        .select("id, status, duration_seconds, summary, created_at")
+        .order("created_at", { ascending: true });
+
+      if (lead?.id && contact?.id) {
+        callQuery = callQuery.or(`lead_id.eq.${lead.id},contact_id.eq.${contact.id},to_number.ilike.%${last10}%`);
+      } else if (contact?.id) {
+        callQuery = callQuery.or(`contact_id.eq.${contact.id},to_number.ilike.%${last10}%`);
+      } else if (cleanPhone) {
+        callQuery = callQuery.ilike("to_number", `%${last10}%`);
+      }
+
+      const { data: cLogs } = await callQuery;
+      calls = cLogs || [];
+
+      // Format call_history string (summary only, no audio files)
+      const callHistory = calls.length > 0
+        ? calls.map((c: any, idx: number) => {
+            let dateStr = c.created_at;
+            try {
+              dateStr = new Date(c.created_at).toLocaleString("en-IN", {
+                month: "short",
+                day: "numeric",
+                year: "numeric",
+                hour: "2-digit",
+                minute: "2-digit",
+                hour12: true,
+              });
+            } catch {
+              // fallback
+            }
+            const duration = c.duration_seconds != null ? `${c.duration_seconds}s` : "0s";
+            const status = c.status || "completed";
+            const summaryText = c.summary?.trim() || "Call completed with no summary available.";
+            return `Call ${idx + 1} (${dateStr}): Status: ${status} | Duration: ${duration}\nSummary: ${summaryText}`;
+          }).join("\n\n")
+        : "No call history recorded yet.";
+
+      // 5. Construct Follow-up Trigger Payload
+      const followupPayload = {
+        event: "followup_trigger_due",
+        timestamp: new Date().toISOString(),
+        trigger: {
+          anchor_type: anchor_type,
+          step_number: step_number,
+          elapsed_text: elapsed_text,
+          description: `Follow-up triggered based on ${anchor_type} (${elapsed_text})`,
+        },
+        contact: {
+          id: contact?.id || null,
+          name: contact?.name || lead?.title || "Customer",
+          phone_number: contact?.phone_number || cleanPhone,
+        },
+        lead: {
+          id: lead?.id || null,
+          title: lead?.title || contact?.name || "New Lead",
+          stage: lead?.stage?.name || "Lead",
+          budget: lead?.budget || null,
+          configuration: lead?.configuration || null,
+          preferred_call_time: lead?.preferred_call_time || null,
+          custom_variables: lead?.custom_variables || {},
+        },
+        all_conversation: allConversation,
+        call_history: callHistory,
+        has_calls: calls.length > 0,
+      };
+
+      // 6. Dispatch Webhook if URL provided
+      let webhookDispatched = false;
+      let webhookStatus = 0;
+      let webhookError = null;
+
+      if (targetWebhookUrl) {
+        try {
+          const wRes = await fetch(targetWebhookUrl, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "User-Agent": "Fraxxo-Followup-Engine/1.0",
+            },
+            body: JSON.stringify(followupPayload),
+          });
+          webhookDispatched = true;
+          webhookStatus = wRes.status;
+        } catch (wErr: any) {
+          webhookError = wErr.message;
+        }
+      }
+
+      return new Response(JSON.stringify({
+        success: true,
+        webhook_dispatched: webhookDispatched,
+        webhook_status: webhookStatus,
+        webhook_error: webhookError,
+        payload: followupPayload,
+      }), {
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
+    // Action 5: Update CRM Lead Variables & Pipeline Stage (Dynamic Arbitrary Keys)
+    if (action === "update_lead" || action === "update_crm_lead" || action === "update_variables" || action === "sync_lead_variables") {
+      const phone_number = body.phone_number || headerPhone;
+      const lead_id = body.lead_id || headerLeadId;
+      const stage_slug = body.stage_slug || headerStageSlug;
+      const stage_id = body.stage_id || headerStageId;
+
+      let targetLeadId = lead_id;
+
+      if (!targetLeadId && phone_number) {
+        const cleanPhone = String(phone_number).replace(/\D/g, "");
+        let { data: contact } = await supabase
+          .from("contacts")
+          .select("id")
+          .eq("phone_number", cleanPhone)
+          .maybeSingle();
+
+        if (!contact) {
+          const { data: newContact } = await supabase
+            .from("contacts")
+            .insert({ phone_number: cleanPhone, name: `Lead ${cleanPhone}` })
+            .select("id")
+            .single();
+          contact = newContact;
+        }
+
+        if (contact) {
+          let { data: lead } = await supabase
+            .from("crm_leads")
+            .select("id")
+            .eq("contact_id", contact.id)
+            .maybeSingle();
+
+          if (!lead) {
+            const { data: defaultStage } = await supabase
+              .from("crm_stages")
+              .select("id")
+              .order("position", { ascending: true })
+              .limit(1)
+              .maybeSingle();
+
+            const { data: newLead } = await supabase
+              .from("crm_leads")
+              .insert({
+                contact_id: contact.id,
+                stage_id: defaultStage?.id || null,
+                title: `Lead - ${cleanPhone}`,
+                priority: "medium",
+                custom_variables: {},
+              })
+              .select("id")
+              .single();
+            lead = newLead;
+          }
+
+          targetLeadId = lead?.id;
+        }
+      }
+
+      if (!targetLeadId) {
+        return new Response(JSON.stringify({ error: "Lead not found for provided phone_number or lead_id" }), {
+          status: 404,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      // Fetch the current lead with all its existing data
+      const { data: curLead, error: fetchLeadErr } = await supabase
+        .from("crm_leads")
+        .select("*, contact:contacts(*)")
+        .eq("id", targetLeadId)
+        .single();
+
+      if (fetchLeadErr || !curLead) {
+        return new Response(JSON.stringify({ error: "Lead not found" }), {
+          status: 404,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      // Helper to test if a value is considered "empty"
+      // Rule: Empty strings, null, undefined, or empty arrays do NOT overwrite existing values.
+      const isEmptyValue = (val: unknown): boolean => {
+        if (val === null || val === undefined) return true;
+        if (typeof val === "string" && val.trim() === "") return true;
+        if (Array.isArray(val) && val.length === 0) return true;
+        return false;
+      };
+
+      // Gather ALL incoming variables without predefined restrictions
+      // Can be in body.variables, body.custom_variables, or directly at top-level of body
+      const incomingVars: Record<string, unknown> = {};
+
+      if (typeof body.variables === "object" && body.variables !== null) {
+        Object.assign(incomingVars, body.variables);
+      }
+      if (typeof body.custom_variables === "object" && body.custom_variables !== null) {
+        Object.assign(incomingVars, body.custom_variables);
+      }
+
+      // Also grab any top-level properties that aren't system keys
+      const systemKeys = new Set(["action", "phone_number", "lead_id", "stage_slug", "stage_id", "variables", "custom_variables"]);
+      for (const [key, val] of Object.entries(body)) {
+        if (!systemKeys.has(key) && incomingVars[key] === undefined) {
+          incomingVars[key] = val;
+        }
+      }
+
+      const updates: Record<string, unknown> = {
+        updated_at: new Date().toISOString(),
+      };
+
+      // Handle stage update if provided
+      if (stage_id && !isEmptyValue(stage_id)) {
+        updates.stage_id = stage_id;
+      } else if (stage_slug && !isEmptyValue(stage_slug)) {
+        const { data: stage } = await supabase
+          .from("crm_stages")
+          .select("id")
+          .eq("slug", String(stage_slug).trim())
+          .maybeSingle();
+        if (stage) updates.stage_id = stage.id;
+      }
+
+      // Dedicated column set on crm_leads table
+      const dedicatedColumns = new Set([
+        "budget",
+        "configuration",
+        "preferred_location",
+        "timeline",
+        "priority",
+        "preferred_call_time",
+        "call_preferred_time",
+        "property_type",
+        "title",
+      ]);
+
+      // Copy existing custom variables
+      const existingCustomVars: Record<string, unknown> = 
+        (curLead.custom_variables && typeof curLead.custom_variables === "object")
+          ? { ...curLead.custom_variables }
+          : {};
+
+      // Process each incoming variable according to user's exact rule:
+      // 1. If key exists and new value is non-empty -> replace value.
+      // 2. If key exists and new value is empty -> DO NOT change existing value (preserve it).
+      // 3. If key is new and new value is non-empty -> add key & value.
+      // 4. Do not duplicate keys!
+      for (const [rawKey, val] of Object.entries(incomingVars)) {
+        const key = rawKey.trim();
+        if (!key) continue;
+
+        if (dedicatedColumns.has(key)) {
+          // If non-empty, update dedicated column
+          if (!isEmptyValue(val)) {
+            // Priority validation
+            if (key === "priority") {
+              const p = String(val).toLowerCase();
+              if (["low", "medium", "high", "urgent"].includes(p)) {
+                updates.priority = p;
+              }
+            } else if (key === "preferred_call_time" || key === "call_preferred_time") {
+              const parsedIso = parseDateToIso(val);
+              if (parsedIso) {
+                updates.preferred_call_time = parsedIso;
+                updates.call_status = "pending";
+                existingCustomVars.preferred_call_time = parsedIso;
+                delete existingCustomVars.call_preferred_time;
+              }
+            } else {
+              updates[key] = val;
+              // Also store in custom_variables so all variables appear unified in the Lead Variables list
+              existingCustomVars[key] = val;
+            }
+          }
+          // If empty, do nothing - existing database column remains unchanged!
+        } else {
+          // Dynamic variable received via API
+          if (!isEmptyValue(val)) {
+            if (key === "site_visit_datetime" || key === "next_call_time") {
+              const parsedIso = parseDateToIso(val);
+              existingCustomVars[key] = parsedIso || val;
+            } else {
+              existingCustomVars[key] = val;
+            }
+          }
+          // If empty, do nothing - existingCustomVars[key] remains untouched if it existed!
+        }
+      }
+
+      // Always strip out first_inquiry from variables
+      delete existingCustomVars.first_inquiry;
+
+      updates.custom_variables = existingCustomVars;
+
+      const { data: updatedLead, error: updateErr } = await supabase
+        .from("crm_leads")
+        .update(updates)
+        .eq("id", targetLeadId)
+        .select("*, contact:contacts(*), stage:crm_stages(*)")
+        .single();
+
+      if (updateErr) {
+        return new Response(JSON.stringify({ success: false, error: updateErr.message }), {
+          status: 500,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      return new Response(JSON.stringify({ 
+        success: true, 
+        message: "Lead variables synchronized successfully",
+        lead: updatedLead,
+        variables_updated: Object.keys(incomingVars),
+      }), {
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
+    // Helper: Execute complete ElevenLabs outbound AI call flow
+    async function executeElevenLabsCall(
+      targetLeadId?: string,
+      targetPhoneNumber?: string,
+      cachedSettings?: any
+    ) {
+      // 1. Resolve ElevenLabs settings
+      let elSettings = cachedSettings;
+      if (!elSettings) {
+        const { data: fetchedSettings } = await supabase
+          .from("elevenlabs_settings")
+          .select("*")
+          .limit(1)
+          .maybeSingle();
+        elSettings = fetchedSettings;
+      }
+
+      if (!elSettings?.api_key || !elSettings?.agent_id || !elSettings?.agent_phone_number_id) {
+        return {
+          success: false,
+          error: "ElevenLabs credentials not configured. Please enter API Key, Agent ID, and Phone Number ID in ElevenLabs Setup.",
+        };
+      }
+
+      let targetLead = null;
+      let targetPhone = targetPhoneNumber;
+
+      if (targetLeadId) {
+        const { data: lead } = await supabase
+          .from("crm_leads")
+          .select("*, contact:contacts(*)")
+          .eq("id", targetLeadId)
+          .single();
+        targetLead = lead;
+        targetPhone = targetPhone || lead?.contact?.phone_number;
+      } else if (targetPhoneNumber) {
+        const clean = targetPhoneNumber.replace(/\D/g, "");
+        const { data: contact } = await supabase
+          .from("contacts")
+          .select("id, name, phone_number")
+          .or(`phone_number.eq.${clean},phone_number.ilike.%${clean.slice(-10)}%`)
+          .maybeSingle();
+        if (contact) {
+          const { data: lead } = await supabase
+            .from("crm_leads")
+            .select("*, contact:contacts(*)")
+            .eq("contact_id", contact.id)
+            .maybeSingle();
+          targetLead = lead;
+        }
+      }
+
+      if (!targetPhone) {
+        const err = "No recipient phone number provided or found for lead.";
+        if (targetLead?.id) {
+          await supabase.from("call_logs").insert({
+            lead_id: targetLead.id,
+            contact_id: targetLead.contact_id || null,
+            to_number: "Unknown",
+            status: "failed",
+            summary: `Dispatch failed: ${err}`,
+            analysis: { error: err },
+          });
+          await supabase.from("crm_leads").update({ call_status: "failed", updated_at: new Date().toISOString() }).eq("id", targetLead.id);
+        }
+        return { success: false, error: err };
+      }
+
+      // Format recipient phone number into strict E.164 (e.g. +91...)
+      let formattedPhone = targetPhone.trim();
+      const cleanedDigits = formattedPhone.replace(/\D/g, "");
+      if (formattedPhone.startsWith("+")) {
+        formattedPhone = `+${cleanedDigits}`;
+      } else {
+        if (cleanedDigits.length === 10) {
+          formattedPhone = `+91${cleanedDigits}`;
+        } else if (cleanedDigits.length === 12 && cleanedDigits.startsWith("91")) {
+          formattedPhone = `+${cleanedDigits}`;
+        } else {
+          formattedPhone = `+${cleanedDigits}`;
+        }
+      }
+
+      // Step 1: Parse Name into full_name, first_name, last_name
+      const rawName = (targetLead?.contact?.name || targetLead?.title || "").trim();
+      let fullName = rawName || "Not available";
+      let firstName = "Not available";
+      let lastName = "Not available";
+
+      if (rawName && rawName.toLowerCase() !== "unknown contact" && rawName.toLowerCase() !== "valued client") {
+        const parts = rawName.split(/\s+/).filter(Boolean);
+        if (parts.length === 1) {
+          firstName = parts[0];
+          lastName = "Not available";
+        } else if (parts.length > 1) {
+          firstName = parts[0];
+          lastName = parts.slice(1).join(" ");
+        }
+      }
+
+      // Step 2: Generate or retrieve WhatsApp Chat Summary (whatsapp_chat_summary)
+      let whatsapp_chat_summary = "No previous WhatsApp chat history available.";
+      const targetContactId = targetLead?.contact_id || targetLead?.contact?.id;
+
+      if (targetContactId) {
+        try {
+          const { data: chatMessages } = await supabase
+            .from("messages")
+            .select("sender_type, direction, body, created_at")
+            .eq("contact_id", targetContactId)
+            .order("created_at", { ascending: true })
+            .limit(100);
+
+          if (chatMessages && chatMessages.length > 0) {
+            const meaningfulMessages = chatMessages.filter(
+              (m: any) => m.body && typeof m.body === "string" && m.body.trim().length > 0
+            );
+
+            if (meaningfulMessages.length > 0) {
+              const formattedChat = meaningfulMessages
+                .map((m: any) => {
+                  const isCustomer = m.sender_type === "user" || m.direction === "inbound";
+                  const role = isCustomer ? "CUSTOMER (Buyer Inquiry)" : "SALES AGENT (Company / Bot Response)";
+                  return `[${role}]: ${m.body.trim()}`;
+                })
+                .join("\n");
+
+              // If OpenAI API Key is provided, generate a structured briefing using GPT-4o-mini
+              if (elSettings?.openai_api_key && elSettings.openai_api_key.trim().length > 0) {
+                try {
+                  const openaiRes = await fetch("https://api.openai.com/v1/chat/completions", {
+                    method: "POST",
+                    headers: {
+                      "Authorization": `Bearer ${elSettings.openai_api_key.trim()}`,
+                      "Content-Type": "application/json",
+                    },
+                    body: JSON.stringify({
+                      model: "gpt-4o-mini",
+                      messages: [
+                        {
+                          role: "system",
+                          content:
+                            `You are an expert real estate sales briefing assistant. Summarize the following WhatsApp chat into a concise, high-impact call briefing (max 3-4 sentences) for an AI voice calling agent who is about to call the lead.
+
+CRITICAL INSTRUCTIONS ON ROLES & ATTRIBUTION:
+1. STRICT ROLE SEPARATION:
+   - [CUSTOMER (Buyer Inquiry)]: Represents messages sent by the customer / buyer.
+   - [SALES AGENT (Company / Bot Response)]: Represents messages sent by our sales team or automated bot.
+2. NEVER CONFUSE SALES PITCHES / QUOTES WITH CUSTOMER'S ACTUAL BUDGET:
+   - NEVER attribute prices, budget ranges, amenities, or unit types quoted by the SALES AGENT to the CUSTOMER unless the customer explicitly stated or confirmed them.
+   - Example: If the SALES AGENT pitches "We have 2 BHK starting at 72-80 Lakhs", do NOT claim the customer's budget is 72-80 Lakhs. If the customer never explicitly stated their own budget, state: "Customer budget: Unspecified (Agent pitched 72-80 Lakhs)".
+3. SUMMARY STRUCTURE:
+   - Customer Inquiry & Preferences: What the customer specifically asked for (BHK, location preference, timeline, and customer-stated budget if any).
+   - Agent Pitch / Offers: What properties, brochures, or pricing options the agent presented.
+   - Current Status & Next Step: The latest stage, pending questions, or objections so the calling agent can seamlessly pick up the conversation.
+
+Be strictly factual, unambiguous, and concise (max 3-4 sentences).`,
+                        },
+                        {
+                          role: "user",
+                          content: formattedChat,
+                        },
+                      ],
+                      temperature: 0.2,
+                      max_tokens: 350,
+                    }),
+                  });
+
+                  if (openaiRes.ok) {
+                    const aiData = await openaiRes.json();
+                    const summaryContent = aiData.choices?.[0]?.message?.content?.trim();
+                    if (summaryContent) {
+                      whatsapp_chat_summary = summaryContent;
+                    }
+                  } else {
+                    console.error("OpenAI API call returned status:", openaiRes.status);
+                    whatsapp_chat_summary = `Recent WhatsApp messages: ${meaningfulMessages.slice(-3).map((m: any) => m.body).join(" | ")}`;
+                  }
+                } catch (openaiErr) {
+                  console.error("Error generating WhatsApp summary via OpenAI:", openaiErr);
+                  whatsapp_chat_summary = `Recent WhatsApp messages: ${meaningfulMessages.slice(-3).map((m: any) => m.body).join(" | ")}`;
+                }
+              } else {
+                whatsapp_chat_summary = `Recent WhatsApp messages: ${meaningfulMessages.slice(-3).map((m: any) => m.body).join(" | ")}`;
+              }
+            }
+          }
+        } catch (chatErr) {
+          console.error("Error querying chat history:", chatErr);
+        }
+      }
+
+      // Step 3: Retrieve Previous Call Summary (previous_call_summary)
+      let previous_call_summary = "No previous call history available.";
+      if (targetLead?.id) {
+        try {
+          const { data: previousCalls } = await supabase
+            .from("call_logs")
+            .select("summary, transcript, status, created_at")
+            .eq("lead_id", targetLead.id)
+            .order("created_at", { ascending: false })
+            .limit(5);
+
+          if (previousCalls && previousCalls.length > 0) {
+            const completedCall = previousCalls.find(
+              (c: any) =>
+                c.summary &&
+                typeof c.summary === "string" &&
+                c.summary.trim().length > 0 &&
+                !c.summary.toLowerCase().includes("call initiated by agent") &&
+                !c.summary.toLowerCase().includes("dispatch failed")
+            );
+
+            if (completedCall?.summary) {
+              previous_call_summary = completedCall.summary.trim();
+            } else if (
+              previousCalls[0]?.transcript &&
+              Array.isArray(previousCalls[0].transcript) &&
+              previousCalls[0].transcript.length > 0
+            ) {
+              const lastTurns = previousCalls[0].transcript
+                .slice(-3)
+                .map((t: any) => `${t.role}: ${t.message}`)
+                .join(" | ");
+              previous_call_summary = `Previous call turns: ${lastTurns}`;
+            }
+          }
+        } catch (callErr) {
+          console.error("Error querying previous call history:", callErr);
+        }
+      }
+
+      // Step 4: Build Dynamic Variables Payload
+      const dynamicVariables: Record<string, string> = {
+        whatsapp_chat_summary: whatsapp_chat_summary,
+        previous_call_summary: previous_call_summary,
+        client_name: fullName,
+      };
+
+      // Map selected CRM Lead Variables (with full_name, first_name, last_name, and safe fallback)
+      const mappedKeys: string[] = Array.isArray(elSettings?.mapped_variables)
+        ? elSettings.mapped_variables
+        : [];
+
+      for (const key of mappedKeys) {
+        if (!key || typeof key !== "string") continue;
+        const cleanKey = key.trim();
+        if (cleanKey === "full_name") {
+          dynamicVariables.full_name = fullName;
+        } else if (cleanKey === "first_name") {
+          dynamicVariables.first_name = firstName;
+        } else if (cleanKey === "last_name") {
+          dynamicVariables.last_name = lastName;
+        } else {
+          let val = targetLead?.custom_variables?.[cleanKey] ?? targetLead?.[cleanKey];
+          if (
+            val === null ||
+            val === undefined ||
+            String(val).trim() === "" ||
+            String(val).trim().toLowerCase() === "null" ||
+            String(val).trim().toLowerCase() === "undefined"
+          ) {
+            val = "Not available";
+          }
+          dynamicVariables[cleanKey] = String(val).trim();
+        }
+      }
+
+      let provider = (elSettings?.telephony_provider || "sip-trunk").toLowerCase().replace(/_/g, "-");
+      if (provider === "sip") provider = "sip-trunk";
+      let outboundEndpoint = `https://api.elevenlabs.io/v1/convai/${provider}/outbound-call`;
+
+      console.log(`Triggering ElevenLabs call via ${provider} to ${formattedPhone} with Agent ${elSettings?.agent_id}`);
+      console.log(`Dynamic variables keys:`, Object.keys(dynamicVariables));
+
+      const callPayload = {
+        agent_id: elSettings.agent_id,
+        agent_phone_number_id: elSettings.agent_phone_number_id,
+        to_number: formattedPhone,
+        conversation_initiation_client_data: {
+          dynamic_variables: dynamicVariables,
+        },
+      };
+
+      let elResponse = await fetch(outboundEndpoint, {
+        method: "POST",
+        headers: {
+          "xi-api-key": elSettings.api_key,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(callPayload),
+      });
+
+      let elData = await elResponse.json().catch(() => ({}));
+
+      // Fallback: If Twilio rejected because phone number is actually a SIP Trunk
+      if (!elResponse.ok && provider === "twilio" && JSON.stringify(elData).includes("not a Twilio number")) {
+        console.log("Twilio endpoint rejected number. Retrying via sip-trunk endpoint...");
+        provider = "sip-trunk";
+        outboundEndpoint = `https://api.elevenlabs.io/v1/convai/sip-trunk/outbound-call`;
+        elResponse = await fetch(outboundEndpoint, {
+          method: "POST",
+          headers: {
+            "xi-api-key": elSettings.api_key,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(callPayload),
+        });
+        elData = await elResponse.json().catch(() => ({}));
+      }
+
+      if (!elResponse.ok || (elData.success === false && elData.message)) {
+        const errorReason = elData.detail?.message || 
+                            elData.message || 
+                            elData.error || 
+                            (typeof elData.detail === "string" ? elData.detail : "ElevenLabs outbound call rejected");
+        console.error("ElevenLabs Outbound API error:", errorReason, elData);
+
+        // Record failed call log with exact reason for UI display
+        const { data: failedLog } = await supabase
+          .from("call_logs")
+          .insert({
+            lead_id: targetLead?.id || null,
+            contact_id: targetLead?.contact_id || null,
+            elevenlabs_conversation_id: null,
+            to_number: formattedPhone,
+            status: "failed",
+            summary: `Dispatch failed: ${errorReason}`,
+            analysis: { 
+              error: errorReason,
+              raw_error: elData,
+              dynamic_variables: dynamicVariables,
+              whatsapp_summary: whatsapp_chat_summary,
+              previous_call_summary: previous_call_summary,
+            },
+          })
+          .select()
+          .single();
+
+        if (targetLead?.id) {
+          await supabase
+            .from("crm_leads")
+            .update({
+              call_status: "failed",
+              updated_at: new Date().toISOString(),
+            })
+            .eq("id", targetLead.id);
+        }
+
+        return { 
+          success: false, 
+          error: errorReason, 
+          call_log: failedLog, 
+          details: elData 
+        };
+      }
+
+      const conversationId = elData.conversation_id || elData.call_id || elData.id;
+
+      // Insert initial in-progress call log
+      const { data: callLog } = await supabase
+        .from("call_logs")
+        .insert({
+          lead_id: targetLead?.id || null,
+          contact_id: targetLead?.contact_id || null,
+          elevenlabs_conversation_id: conversationId,
+          to_number: formattedPhone,
+          status: "in-progress",
+          summary: "Call initiated by agent via ElevenLabs AI",
+          analysis: { 
+            dynamic_variables: dynamicVariables,
+            whatsapp_summary: whatsapp_chat_summary,
+            previous_call_summary: previous_call_summary,
+          },
+        })
+        .select()
+        .single();
+
+      // Update lead call status
+      if (targetLead?.id) {
+        await supabase
+          .from("crm_leads")
+          .update({
+            call_status: "calling",
+            updated_at: new Date().toISOString(),
+          })
+          .eq("id", targetLead.id);
+      }
+
+      return { 
+        success: true, 
+        conversation_id: conversationId,
+        call_log: callLog,
+        dynamic_variables: dynamicVariables,
+        meta: elData 
+      };
+    }
+
+    // Action 6: Trigger ElevenLabs Outbound AI Voice Call
+    if (action === "trigger_elevenlabs_call") {
+      const { lead_id, phone_number } = body;
+
+      // Fetch ElevenLabs settings
+      const { data: elSettings } = await supabase
+        .from("elevenlabs_settings")
+        .select("*")
+        .limit(1)
+        .maybeSingle();
+
+      if (!elSettings?.api_key || !elSettings?.agent_id || !elSettings?.agent_phone_number_id) {
+        return new Response(JSON.stringify({ 
+          error: "ElevenLabs credentials not configured. Please enter API Key, Agent ID, and Phone Number ID in AI Calls settings." 
+        }), {
+          status: 400,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      const callResult = await executeElevenLabsCall(lead_id, phone_number, elSettings);
+
+      return new Response(JSON.stringify(callResult), {
+        status: callResult.success ? 200 : 400,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
+    // Action 6B: Dispatch Due Scheduled Calls (preferred_call_time <= NOW)
+    if (action === "dispatch_due_calls") {
+      const force = body.force ?? false;
+
+      const { data: elSettings } = await supabase
+        .from("elevenlabs_settings")
+        .select("*")
+        .limit(1)
+        .maybeSingle();
+
+      if (!elSettings?.is_auto_calling_enabled && !force) {
+        return new Response(JSON.stringify({ 
+          success: false, 
+          message: "Auto-calling is disabled in settings. Enable auto-calling or pass force: true.",
+          dispatched_count: 0
+        }), {
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      if (!elSettings?.api_key || !elSettings?.agent_id || !elSettings?.agent_phone_number_id) {
+        return new Response(JSON.stringify({ 
+          success: false, 
+          error: "ElevenLabs credentials not configured. Cannot dispatch scheduled calls.",
+          dispatched_count: 0
+        }), {
+          status: 400,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      const nowIso = new Date().toISOString();
+
+      // Query leads whose preferred_call_time has arrived and are strictly 'pending'
+      // Critical Rule: Exactly ONE call attempt. Never retry failed, calling, or completed calls.
+      const { data: dueLeads, error: dueErr } = await supabase
+        .from("crm_leads")
+        .select("id, title, preferred_call_time, call_status, contact:contacts(*)")
+        .not("preferred_call_time", "is", null)
+        .lte("preferred_call_time", nowIso)
+        .eq("call_status", "pending")
+        .order("preferred_call_time", { ascending: true })
+        .limit(10);
+
+      if (dueErr) {
+        return new Response(JSON.stringify({ error: dueErr.message }), {
+          status: 500,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      const dispatchResults = [];
+      for (const lead of dueLeads || []) {
+        const phone = lead.contact?.phone_number;
+        // Lock lead status immediately to prevent duplicate runs
+        await supabase
+          .from("crm_leads")
+          .update({
+            call_status: "calling",
+            updated_at: new Date().toISOString(),
+          })
+          .eq("id", lead.id);
+
+        const res = await executeElevenLabsCall(lead.id, phone, elSettings);
+        dispatchResults.push({
+          lead_id: lead.id,
+          title: lead.title || lead.contact?.name,
+          phone: phone,
+          ...res,
+        });
+      }
+
+      return new Response(JSON.stringify({
+        success: true,
+        total_due: (dueLeads || []).length,
+        dispatched_count: dispatchResults.filter(r => r.success).length,
+        failed_count: dispatchResults.filter(r => !r.success).length,
+        results: dispatchResults,
+      }), {
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
+    // Action 7: Test ElevenLabs Connection
+    if (action === "test_elevenlabs") {
+      const { api_key, agent_id } = body;
+
+      if (!api_key || !agent_id) {
+        return new Response(JSON.stringify({ error: "Missing API Key or Agent ID" }), {
+          status: 400,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      const elRes = await fetch(`https://api.elevenlabs.io/v1/convai/agents/${agent_id}`, {
+        headers: { "xi-api-key": api_key },
+      });
+
+      const elData = await elRes.json();
+
+      if (!elRes.ok) {
+        return new Response(JSON.stringify({ 
+          success: false, 
+          error: elData.detail?.message || elData.error || "Failed to verify ElevenLabs Agent" 
+        }), {
+          status: 400,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      return new Response(JSON.stringify({ 
+        success: true, 
+        agent_name: elData.name || "ElevenLabs Agent Verified",
+        details: elData 
+      }), {
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
+    // Action 8: Test OpenAI API Connection
+    if (action === "test_openai") {
+      const { openai_api_key } = body;
+
+      if (!openai_api_key) {
+        return new Response(JSON.stringify({ error: "Missing OpenAI API Key" }), {
+          status: 400,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      const oaRes = await fetch("https://api.openai.com/v1/models", {
+        headers: { "Authorization": `Bearer ${openai_api_key.trim()}` },
+      });
+
+      if (!oaRes.ok) {
+        const oaErr = await oaRes.json().catch(() => ({}));
+        return new Response(JSON.stringify({ 
+          success: false, 
+          error: oaErr.error?.message || "Invalid OpenAI API Key or unauthorized" 
+        }), {
+          status: 400,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      return new Response(JSON.stringify({ 
+        success: true, 
+        message: "OpenAI connection verified successfully! GPT-4o-mini is ready to summarize WhatsApp conversations." 
+      }), {
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
+    // Action 9: On-Demand Conversation Sync with ElevenLabs API
+    if (action === "sync_conversation") {
+      const conversationId = body.conversation_id;
+      if (!conversationId) {
+        return new Response(JSON.stringify({ error: "Missing conversation_id" }), {
+          status: 400,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      const { data: elSettings } = await supabase
+        .from("elevenlabs_settings")
+        .select("api_key")
+        .limit(1)
+        .maybeSingle();
+
+      if (!elSettings?.api_key) {
+        return new Response(JSON.stringify({ error: "ElevenLabs API key not configured" }), {
+          status: 400,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      const convRes = await fetch(`https://api.elevenlabs.io/v1/convai/conversations/${conversationId}`, {
+        headers: { "xi-api-key": elSettings.api_key },
+      });
+
+      if (!convRes.ok) {
+        return new Response(JSON.stringify({ error: `ElevenLabs API error: ${convRes.statusText}` }), {
+          status: convRes.status,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      const convData = await convRes.json();
+      const metadata = convData.metadata || {};
+      const analysis = convData.analysis || {};
+      const transcript = Array.isArray(convData.transcript)
+        ? convData.transcript.map((t: any) => ({ role: t.role, message: t.message, time: t.time_in_call_secs }))
+        : [];
+      const durationSecs = metadata.call_duration_secs || 0;
+      const status = analysis.call_successful === "success" || convData.status === "done" ? "completed" : "failed";
+      const summary = analysis.transcript_summary || analysis.call_summary || analysis.call_summary_title || "Call completed";
+      const summaryTitle = analysis.call_summary_title || "";
+
+      // Extract data points
+      const dataCollection = analysis.data_collection_results || {};
+      const extractedDataPoints: Record<string, any> = {};
+      if (dataCollection && typeof dataCollection === "object") {
+        for (const [k, item] of Object.entries(dataCollection)) {
+          if (!k || k === "first_inquiry") continue;
+          const val = (item && typeof item === "object" && "value" in item) ? (item as any).value : item;
+          if (val !== null && val !== undefined && String(val).trim() !== "" && String(val).trim().toLowerCase() !== "null") {
+            extractedDataPoints[k] = typeof val === "string" ? val.trim() : val;
+          }
+        }
+      }
+
+      // Audio recording URL
+      let recordingUrl = `${supabaseUrl}/storage/v1/object/public/call-recordings/${conversationId}.mp3`;
+      try {
+        const audioHead = await fetch(recordingUrl, { method: "HEAD" });
+        if (!audioHead.ok) {
+          const audioRes = await fetch(`https://api.elevenlabs.io/v1/convai/conversations/${conversationId}/audio`, {
+            headers: { "xi-api-key": elSettings.api_key, "Accept": "audio/mpeg" },
+          });
+          if (audioRes.ok) {
+            const buf = await audioRes.arrayBuffer();
+            try {
+              const { data: buckets } = await supabase.storage.listBuckets();
+              if (!buckets?.some((b: any) => b.name === "call-recordings")) {
+                await supabase.storage.createBucket("call-recordings", { public: true });
+              }
+            } catch {}
+            await supabase.storage.from("call-recordings").upload(`${conversationId}.mp3`, buf, { contentType: "audio/mpeg", upsert: true });
+          } else {
+            recordingUrl = `${supabaseUrl}/functions/v1/automation-api?action=get_call_audio&conversation_id=${conversationId}`;
+          }
+        }
+      } catch {
+        recordingUrl = `${supabaseUrl}/functions/v1/automation-api?action=get_call_audio&conversation_id=${conversationId}`;
+      }
+
+      // Update call_logs
+      const { data: updatedLog } = await supabase
+        .from("call_logs")
+        .update({
+          status: status,
+          duration_seconds: durationSecs,
+          transcript: transcript,
+          summary: summary,
+          analysis: {
+            ...analysis,
+            summary_title: summaryTitle,
+            extracted_variables: extractedDataPoints,
+            data_collection_results: dataCollection,
+          },
+          recording_url: recordingUrl,
+          call_ended_at: new Date().toISOString(),
+        })
+        .eq("elevenlabs_conversation_id", conversationId)
+        .select()
+        .maybeSingle();
+
+      // Update CRM lead if linked
+      if (updatedLog?.lead_id) {
+        const leadUpdates: Record<string, any> = {
+          call_status: status,
+          updated_at: new Date().toISOString(),
+        };
+        if (extractedDataPoints.site_visit_datetime) {
+          const parsedIso = parseDateToIso(extractedDataPoints.site_visit_datetime);
+          leadUpdates.preferred_call_time = parsedIso || extractedDataPoints.site_visit_datetime;
+        }
+        if (Object.keys(extractedDataPoints).length > 0) {
+          const { data: curLead } = await supabase.from("crm_leads").select("custom_variables").eq("id", updatedLog.lead_id).single();
+          leadUpdates.custom_variables = { ...(curLead?.custom_variables || {}), ...extractedDataPoints };
+        }
+        await supabase.from("crm_leads").update(leadUpdates).eq("id", updatedLog.lead_id);
+      }
+
+      return new Response(JSON.stringify({ success: true, log: updatedLog, extracted: extractedDataPoints }), {
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
+    return new Response(JSON.stringify({ error: `Unknown action: ${action}` }), {
+      status: 400,
+      headers: { ...corsHeaders, "Content-Type": "application/json" },
+    });
+  } catch (err: unknown) {
+    const errorMsg = err instanceof Error ? err.message : "Internal Error";
+    return new Response(JSON.stringify({ error: errorMsg }), {
+      status: 500,
+      headers: { ...corsHeaders, "Content-Type": "application/json" },
+    });
+  }
+});

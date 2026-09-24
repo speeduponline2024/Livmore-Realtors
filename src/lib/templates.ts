@@ -1,0 +1,414 @@
+import { supabase } from '@/lib/supabase';
+
+export interface WhatsAppTemplateVariable {
+  id: string; // e.g. "1", "2"
+  name: string; // e.g. "Customer Name", "Project Name"
+  example: string; // e.g. "Customer Name", "Livmore Realtors"
+}
+
+export interface WhatsAppTemplateButton {
+  type: 'QUICK_REPLY' | 'URL' | 'PHONE_NUMBER';
+  text: string;
+  url?: string;
+  phone_number?: string;
+}
+
+export interface StoredTemplate {
+  id?: string;
+  name: string;
+  category: 'MARKETING' | 'UTILITY' | 'AUTHENTICATION';
+  language: string;
+  status: 'APPROVED' | 'PENDING' | 'REJECTED' | 'PAUSED';
+  rejection_reason?: string | null;
+  header_type: 'NONE' | 'TEXT' | 'IMAGE' | 'VIDEO' | 'DOCUMENT';
+  header_text?: string;
+  header_media_url?: string | null;
+  header_filename?: string | null;
+  body_text: string;
+  variables: WhatsAppTemplateVariable[];
+  footer_text?: string;
+  buttons: WhatsAppTemplateButton[];
+  meta_template_id?: string | null;
+  created_at: string;
+  updated_at?: string;
+}
+
+// Initial templates start empty until synced from Meta WhatsApp or created by admin
+export const INITIAL_PRESET_TEMPLATES: StoredTemplate[] = [];
+
+const LOCAL_STORAGE_KEY = 'livmore_whatsapp_templates_v1';
+
+// Load stored templates from localStorage
+export function getLocalTemplates(): StoredTemplate[] {
+  try {
+    const raw = localStorage.getItem(LOCAL_STORAGE_KEY);
+    if (!raw) {
+      localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify([]));
+      return [];
+    }
+    const parsed: StoredTemplate[] = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (e) {
+    console.error('Failed to read local templates:', e);
+    return [];
+  }
+}
+
+// Save templates to localStorage
+export function saveLocalTemplates(templates: StoredTemplate[]): void {
+  try {
+    localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(templates));
+  } catch (e) {
+    console.error('Failed to save templates to localStorage:', e);
+  }
+}
+
+// Helper to convert Meta template component structure to StoredTemplate
+export function parseMetaTemplateToStored(mt: any): StoredTemplate {
+  const bodyComp = (mt.components || []).find((c: any) => c.type === 'BODY');
+  const headerComp = (mt.components || []).find((c: any) => c.type === 'HEADER');
+  const footerComp = (mt.components || []).find((c: any) => c.type === 'FOOTER');
+  const buttonsComp = (mt.components || []).find((c: any) => c.type === 'BUTTONS');
+
+  // Extract variables from body text {{1}}, {{2}}
+  const bodyText = bodyComp?.text || '';
+  const varMatches = bodyText.match(/\{\{(\d+)\}\}/g) || [];
+  const variables: WhatsAppTemplateVariable[] = varMatches.map((m: string) => {
+    const num = m.replace(/\D/g, '');
+    return {
+      id: num,
+      name: `Variable ${num}`,
+      example: 'Example Value',
+    };
+  });
+
+  // Header type
+  let headerType: StoredTemplate['header_type'] = 'NONE';
+  if (headerComp) {
+    if (headerComp.format === 'IMAGE') headerType = 'IMAGE';
+    else if (headerComp.format === 'VIDEO') headerType = 'VIDEO';
+    else if (headerComp.format === 'DOCUMENT') headerType = 'DOCUMENT';
+    else headerType = 'TEXT';
+  }
+
+  let category: StoredTemplate['category'] = 'MARKETING';
+  if (mt.category === 'UTILITY') category = 'UTILITY';
+  else if (mt.category === 'AUTHENTICATION') category = 'AUTHENTICATION';
+
+  let status: StoredTemplate['status'] = 'PENDING';
+  if (mt.status === 'APPROVED') status = 'APPROVED';
+  else if (mt.status === 'REJECTED') status = 'REJECTED';
+  else if (mt.status === 'PAUSED') status = 'PAUSED';
+
+  return {
+    name: mt.name,
+    category,
+    language: mt.language || 'en_US',
+    status,
+    rejection_reason: mt.rejected_reason || mt.rejection_reason || null,
+    header_type: headerType,
+    header_text: headerComp?.text,
+    header_media_url: headerComp?.example?.header_handle?.[0] || null,
+    body_text: bodyText,
+    variables,
+    footer_text: footerComp?.text,
+    buttons: (buttonsComp?.buttons || []).map((b: any) => ({
+      type: b.type === 'PHONE_NUMBER' ? 'PHONE_NUMBER' : b.type === 'URL' ? 'URL' : 'QUICK_REPLY',
+      text: b.text || 'Action',
+      url: b.url,
+      phone_number: b.phone_number,
+    })),
+    meta_template_id: mt.id,
+    created_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
+  };
+}
+
+// Sync templates with Meta Graph API (Supports multi-page pagination for 40+ templates)
+export async function syncTemplatesWithMeta(): Promise<StoredTemplate[]> {
+  const current = getLocalTemplates();
+  let metaTemplates: Array<Record<string, any>> = [];
+  let syncErrorMessage: string | null = null;
+
+  // 1. First attempt: Invoke Supabase Edge Function automation-api (bypasses browser CORS & reads meta_settings via service role)
+  try {
+    const { data: edgeData, error: edgeError } = await supabase.functions.invoke('automation-api', {
+      body: { action: 'get_templates' },
+    });
+
+    if (!edgeError && edgeData?.templates) {
+      metaTemplates = edgeData.templates;
+    } else if (edgeError) {
+      let msg = edgeError.message;
+      try {
+        if ('context' in edgeError && typeof (edgeError as any).context?.json === 'function') {
+          const errJson = await (edgeError as any).context.json();
+          if (errJson?.error) msg = errJson.error;
+        }
+      } catch {
+        // ignore JSON parse error
+      }
+      syncErrorMessage = msg;
+    }
+  } catch (e: any) {
+    console.warn('Edge function get_templates attempt failed, trying direct Meta Graph API:', e);
+  }
+
+  // 2. Second attempt: Direct Meta Graph API fetch if edge function didn't retrieve templates
+  if (metaTemplates.length === 0) {
+    const { data: metaSettings } = await supabase
+      .from('meta_settings')
+      .select('waba_id, access_token')
+      .limit(1)
+      .maybeSingle();
+
+    if (!metaSettings?.waba_id || !metaSettings?.access_token) {
+      if (syncErrorMessage) {
+        throw new Error(syncErrorMessage);
+      }
+      throw new Error('Meta WhatsApp Business credentials not configured. Please connect your WABA ID and Access Token in Settings.');
+    }
+
+    let nextUrl: string | null = `https://graph.facebook.com/v21.0/${metaSettings.waba_id}/message_templates?limit=100`;
+    let pageCount = 0;
+    const maxPages = 15; // Support up to 1,500 templates
+
+    while (nextUrl && pageCount < maxPages) {
+      pageCount++;
+      const res: Response = await fetch(nextUrl, {
+        headers: {
+          Authorization: `Bearer ${metaSettings.access_token}`,
+        },
+      });
+
+      const data: any = await res.json();
+      if (!res.ok || !data.data) {
+        const errorMsg = data.error?.message || syncErrorMessage || 'Failed to fetch templates from Meta Cloud API';
+        throw new Error(errorMsg);
+      }
+
+      if (Array.isArray(data.data)) {
+        metaTemplates.push(...data.data);
+      }
+
+      nextUrl = data.paging?.next || null;
+    }
+  }
+
+  // 3. If live templates were fetched from Meta, transform and merge them
+  if (metaTemplates.length > 0) {
+    const metaMap = new Map<string, StoredTemplate>();
+    for (const mt of metaTemplates) {
+      metaMap.set(mt.name, parseMetaTemplateToStored(mt));
+    }
+
+    // Merge: retain any local media URLs or customizations if template previously existed
+    const merged: StoredTemplate[] = [];
+    for (const [name, parsed] of metaMap.entries()) {
+      const existing = current.find(c => c.name === name);
+      if (existing) {
+        merged.push({
+          ...parsed,
+          header_media_url: existing.header_media_url || parsed.header_media_url,
+          header_filename: existing.header_filename || parsed.header_filename,
+        });
+      } else {
+        merged.push(parsed);
+      }
+    }
+
+    saveLocalTemplates(merged);
+    return merged;
+  }
+
+  if (syncErrorMessage) {
+    throw new Error(syncErrorMessage);
+  }
+
+  return current;
+}
+
+// Submit a new template to Meta Graph API
+export async function createMetaTemplate(template: Omit<StoredTemplate, 'status' | 'created_at'>): Promise<{
+  success: boolean;
+  template?: StoredTemplate;
+  error?: string;
+}> {
+  try {
+    const { data: metaSettings } = await supabase
+      .from('meta_settings')
+      .select('waba_id, access_token')
+      .limit(1)
+      .maybeSingle();
+
+    if (!metaSettings?.waba_id || !metaSettings?.access_token) {
+      // If Meta credentials are not configured yet, save locally as PENDING so user can test and manage
+      const newTemplate: StoredTemplate = {
+        ...template,
+        status: 'PENDING',
+        created_at: new Date().toISOString(),
+      };
+      const current = getLocalTemplates();
+      const updated = [newTemplate, ...current.filter(t => t.name !== template.name)];
+      saveLocalTemplates(updated);
+
+      return {
+        success: true,
+        template: newTemplate,
+      };
+    }
+
+    // Build Meta Components Array conforming to Graph API v21.0
+    const components: Array<Record<string, any>> = [];
+
+    // 1. Header component
+    if (template.header_type !== 'NONE') {
+      const headerObj: Record<string, any> = {
+        type: 'HEADER',
+        format: template.header_type,
+      };
+
+      if (template.header_type === 'TEXT') {
+        headerObj.text = template.header_text || '';
+      } else if (template.header_media_url) {
+        // Meta Graph API requires example handle/URL for media headers
+        headerObj.example = {
+          header_handle: [template.header_media_url],
+        };
+      }
+
+      components.push(headerObj);
+    }
+
+    // 2. Body component
+    const bodyObj: Record<string, any> = {
+      type: 'BODY',
+      text: template.body_text,
+    };
+
+    if (template.variables.length > 0) {
+      // Meta requires body_text example: [[ "example1", "example2" ]]
+      const sortedExamples = [...template.variables]
+        .sort((a, b) => parseInt(a.id) - parseInt(b.id))
+        .map(v => v.example || 'Example');
+
+      bodyObj.example = {
+        body_text: [sortedExamples],
+      };
+    }
+
+    components.push(bodyObj);
+
+    // 3. Footer component
+    if (template.footer_text && template.footer_text.trim()) {
+      components.push({
+        type: 'FOOTER',
+        text: template.footer_text.trim(),
+      });
+    }
+
+    // 4. Buttons component
+    if (template.buttons.length > 0) {
+      components.push({
+        type: 'BUTTONS',
+        buttons: template.buttons.map(b => {
+          if (b.type === 'PHONE_NUMBER') {
+            return {
+              type: 'PHONE_NUMBER',
+              text: b.text,
+              phone_number: b.phone_number || '+919876543210',
+            };
+          }
+          if (b.type === 'URL') {
+            return {
+              type: 'URL',
+              text: b.text,
+              url: b.url || 'https://livmore.online',
+            };
+          }
+          return {
+            type: 'QUICK_REPLY',
+            text: b.text,
+          };
+        }),
+      });
+    }
+
+    // Call Meta Graph API
+    const metaRes = await fetch(`https://graph.facebook.com/v21.0/${metaSettings.waba_id}/message_templates`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${metaSettings.access_token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        name: template.name.toLowerCase().trim().replace(/[^a-z0-9_]/g, '_'),
+        category: template.category,
+        language: template.language || 'en_US',
+        components,
+      }),
+    });
+
+    const metaData = await metaRes.json();
+
+    if (!metaRes.ok) {
+      return {
+        success: false,
+        error: metaData.error?.message || 'Meta rejected template request.',
+      };
+    }
+
+    const savedTemplate: StoredTemplate = {
+      ...template,
+      name: template.name.toLowerCase().trim().replace(/[^a-z0-9_]/g, '_'),
+      status: (metaData.status || 'PENDING') as StoredTemplate['status'],
+      meta_template_id: metaData.id,
+      created_at: new Date().toISOString(),
+    };
+
+    const current = getLocalTemplates();
+    const updated = [savedTemplate, ...current.filter(t => t.name !== savedTemplate.name)];
+    saveLocalTemplates(updated);
+
+    return {
+      success: true,
+      template: savedTemplate,
+    };
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : 'Network error creating template';
+    return {
+      success: false,
+      error: msg,
+    };
+  }
+}
+
+// Delete a template from Meta & local store
+export async function deleteMetaTemplate(templateName: string): Promise<boolean> {
+  try {
+    const { data: metaSettings } = await supabase
+      .from('meta_settings')
+      .select('waba_id, access_token')
+      .limit(1)
+      .maybeSingle();
+
+    if (metaSettings?.waba_id && metaSettings?.access_token) {
+      await fetch(
+        `https://graph.facebook.com/v21.0/${metaSettings.waba_id}/message_templates?name=${templateName}`,
+        {
+          method: 'DELETE',
+          headers: {
+            Authorization: `Bearer ${metaSettings.access_token}`,
+          },
+        }
+      );
+    }
+  } catch (err) {
+    console.error('Error deleting from Meta:', err);
+  }
+
+  const current = getLocalTemplates();
+  const updated = current.filter(t => t.name !== templateName);
+  saveLocalTemplates(updated);
+  return true;
+}
