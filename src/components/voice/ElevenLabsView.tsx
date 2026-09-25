@@ -447,6 +447,7 @@ export const ElevenLabsView: React.FC<ElevenLabsViewProps> = ({ onOpenLead }) =>
 
   // Dispatch scheduled calls whose preferred_call_time has arrived
   const handleDispatchDueCalls = async (force: boolean = true) => {
+    if (isDispatchingDue) return;
     setIsDispatchingDue(true);
     try {
       const res = await fetch(`${import.meta.env.VITE_SUPABASE_URL || 'https://doucnsvarxdttarrxafg.supabase.co'}/functions/v1/automation-api`, {

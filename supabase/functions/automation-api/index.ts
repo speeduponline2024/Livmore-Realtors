@@ -2036,12 +2036,15 @@ Deno.serve(async (req: Request) => {
         const currentCustomVars = lead?.custom_variables || {};
 
         if (lead?.id) {
-          // Replace old preferred_call_time and set call_status to pending (arms scheduled call)
+          const isImmediate = new Date(scheduledTime).getTime() <= Date.now() + 60000;
+          const initialStatus = isImmediate ? "calling" : "pending";
+
+          // Replace old preferred_call_time and set call_status
           await supabase
             .from("crm_leads")
             .update({
               preferred_call_time: scheduledTime,
-              call_status: "pending",
+              call_status: initialStatus,
               custom_variables: {
                 ...currentCustomVars,
                 call_preferred_time: scheduledTime,
@@ -2056,14 +2059,14 @@ Deno.serve(async (req: Request) => {
           // Create CRM Task for tracking
           await supabase.from("crm_tasks").insert({
             lead_id: lead.id,
-            title: `AI Call: ${call_agenda || "Scheduled Follow-up Call"}`,
+            title: `AI Call: ${call_agenda || (isImmediate ? "Immediate AI Call" : "Scheduled Follow-up Call")}`,
             due_date: scheduledTime,
             is_completed: false,
           });
           executionResult.call_scheduled_time = scheduledTime;
 
           // If scheduled for immediate execution (<= now), trigger call directly if auto-calling is enabled!
-          if (new Date(scheduledTime).getTime() <= Date.now() + 60000) {
+          if (isImmediate) {
             const { data: elSettings } = await supabase
               .from("elevenlabs_settings")
               .select("*")
@@ -2073,7 +2076,15 @@ Deno.serve(async (req: Request) => {
             if (elSettings?.is_auto_calling_enabled && elSettings?.api_key && elSettings?.agent_id && elSettings?.agent_phone_number_id) {
               const callRes = await executeElevenLabsCall(lead.id, cleanPhone, elSettings);
               executionResult.immediate_call_dispatched = callRes.success;
-              if (callRes.error) executionResult.immediate_call_error = callRes.error;
+              if (callRes.error) {
+                executionResult.immediate_call_error = callRes.error;
+                if (!callRes.skipped) {
+                  await supabase
+                    .from("crm_leads")
+                    .update({ call_status: "failed", updated_at: new Date().toISOString() })
+                    .eq("id", lead.id);
+                }
+              }
             }
           }
         }
@@ -2352,6 +2363,9 @@ Deno.serve(async (req: Request) => {
       // 2. If key exists and new value is empty -> DO NOT change existing value (preserve it).
       // 3. If key is new and new value is non-empty -> add key & value.
       // 4. Do not duplicate keys!
+      let callScheduleTime: string | null = null;
+      let siteVisitScheduleTime: string | null = null;
+
       for (const [rawKey, val] of Object.entries(incomingVars)) {
         const key = rawKey.trim();
         if (!key) continue;
@@ -2370,51 +2384,13 @@ Deno.serve(async (req: Request) => {
           if (!isEmptyValue(val)) {
             const parsedIso = parseDateToIso(val);
             if (parsedIso) {
-              updates.preferred_call_time = parsedIso;
-              updates.call_status = "pending"; // Overwrite old status, arms the scheduled call!
-              existingCustomVars.preferred_call_time = parsedIso;
-              existingCustomVars.call_preferred_time = parsedIso;
-              delete existingCustomVars.preffered_call_time;
-
-              // Insert CRM task for scheduled call
-              await supabase.from("crm_tasks").insert({
-                lead_id: targetLeadId,
-                title: "AI Call: Scheduled Follow-up Call",
-                due_date: parsedIso,
-                is_completed: false,
-              });
-
-              // If scheduled time is due immediately (<= now), trigger call if auto-calling enabled
-              if (new Date(parsedIso).getTime() <= Date.now() + 60000) {
-                const { data: elSettings } = await supabase
-                  .from("elevenlabs_settings")
-                  .select("*")
-                  .limit(1)
-                  .maybeSingle();
-
-                if (elSettings?.is_auto_calling_enabled && elSettings?.api_key && elSettings?.agent_id && elSettings?.agent_phone_number_id) {
-                  const targetPhone = curLead.contact?.phone_number || cleanPhone;
-                  if (targetPhone) {
-                    await executeElevenLabsCall(targetLeadId, targetPhone, elSettings);
-                  }
-                }
-              }
+              callScheduleTime = parsedIso;
             }
           }
         } else if (isSiteVisitKey) {
           if (!isEmptyValue(val)) {
             const parsedIso = parseDateToIso(val);
-            const svVal = parsedIso || val;
-            existingCustomVars.site_visit_time = svVal;
-            existingCustomVars.site_visit_datetime = svVal;
-            existingCustomVars.site_visit_scheduled = true;
-
-            await supabase.from("crm_tasks").insert({
-              lead_id: targetLeadId,
-              title: "Site Visit Scheduled",
-              due_date: svVal,
-              is_completed: false,
-            });
+            siteVisitScheduleTime = parsedIso || String(val);
           }
         } else if (dedicatedColumns.has(key)) {
           // If non-empty, update dedicated column
@@ -2435,6 +2411,71 @@ Deno.serve(async (req: Request) => {
             existingCustomVars[key] = val;
           }
         }
+      }
+
+      // Handle Call Scheduling ONCE per request
+      if (callScheduleTime) {
+        updates.preferred_call_time = callScheduleTime;
+        existingCustomVars.preferred_call_time = callScheduleTime;
+        existingCustomVars.call_preferred_time = callScheduleTime;
+        delete existingCustomVars.preffered_call_time;
+
+        const isImmediate = new Date(callScheduleTime).getTime() <= Date.now() + 60000;
+
+        if (isImmediate) {
+          // Immediate call: mark as 'calling' so background dispatcher does not double-call
+          updates.call_status = "calling";
+
+          await supabase.from("crm_tasks").insert({
+            lead_id: targetLeadId,
+            title: "AI Call: Immediate Call (Requested by Lead)",
+            due_date: callScheduleTime,
+            is_completed: false,
+          });
+
+          // Dispatch call directly if auto-calling enabled
+          const { data: elSettings } = await supabase
+            .from("elevenlabs_settings")
+            .select("*")
+            .limit(1)
+            .maybeSingle();
+
+          if (elSettings?.is_auto_calling_enabled && elSettings?.api_key && elSettings?.agent_id && elSettings?.agent_phone_number_id) {
+            const targetPhone = curLead.contact?.phone_number || cleanPhone;
+            if (targetPhone) {
+              const callResult = await executeElevenLabsCall(targetLeadId, targetPhone, elSettings);
+              if (!callResult.success && !callResult.skipped) {
+                updates.call_status = "failed"; // Single attempt: if failed, remains failed
+              } else if (callResult.success) {
+                updates.call_status = "calling";
+              }
+            }
+          }
+        } else {
+          // Future scheduled call: arm with 'pending' so auto-dispatcher triggers when due
+          updates.call_status = "pending";
+
+          await supabase.from("crm_tasks").insert({
+            lead_id: targetLeadId,
+            title: "AI Call: Scheduled Follow-up Call",
+            due_date: callScheduleTime,
+            is_completed: false,
+          });
+        }
+      }
+
+      // Handle Site Visit ONCE per request
+      if (siteVisitScheduleTime) {
+        existingCustomVars.site_visit_time = siteVisitScheduleTime;
+        existingCustomVars.site_visit_datetime = siteVisitScheduleTime;
+        existingCustomVars.site_visit_scheduled = true;
+
+        await supabase.from("crm_tasks").insert({
+          lead_id: targetLeadId,
+          title: "Site Visit Scheduled",
+          due_date: siteVisitScheduleTime,
+          is_completed: false,
+        });
       }
 
       // Always strip out first_inquiry from variables
@@ -2547,6 +2588,28 @@ Deno.serve(async (req: Request) => {
         } else {
           formattedPhone = `+${cleanedDigits}`;
         }
+      }
+
+      // Concurrency Guard: Never place a call if another call is currently active/in-progress for this phone number or lead!
+      const tenMinutesAgo = new Date(Date.now() - 10 * 60 * 1000).toISOString();
+      const leadIdClause = targetLead?.id ? `lead_id.eq.${targetLead.id}` : `to_number.eq.${formattedPhone}`;
+      const { data: activeCall } = await supabase
+        .from("call_logs")
+        .select("id, status, created_at")
+        .or(`to_number.eq.${formattedPhone},${leadIdClause}`)
+        .in("status", ["in-progress", "calling"])
+        .gte("created_at", tenMinutesAgo)
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+
+      if (activeCall) {
+        console.warn(`Call skipped: A call (${activeCall.id}) is already active/in-progress for ${formattedPhone}.`);
+        return {
+          success: false,
+          error: `A call is already active/in-progress for this contact. Skipping duplicate call.`,
+          skipped: true,
+        };
       }
 
       // Step 1: Parse Name into full_name, first_name, last_name
@@ -2994,6 +3057,16 @@ Be strictly factual, unambiguous, and concise (max 3-4 sentences).`,
           .eq("id", lead.id);
 
         const res = await executeElevenLabsCall(lead.id, phone, elSettings);
+        if (!res.success && !res.skipped) {
+          // If dispatch failed, ensure status is marked 'failed' so it is NEVER retried automatically
+          await supabase
+            .from("crm_leads")
+            .update({
+              call_status: "failed",
+              updated_at: new Date().toISOString(),
+            })
+            .eq("id", lead.id);
+        }
         dispatchResults.push({
           lead_id: lead.id,
           title: lead.title || lead.contact?.name,
@@ -3241,32 +3314,25 @@ Be strictly factual, unambiguous, and concise (max 3-4 sentences).`,
                             extractedDataPoints.call_time;
         if (rawCallTime) {
           const parsedCallIso = parseDateToIso(rawCallTime);
-          if (parsedCallIso) {
+          const isGenuineFutureSchedule = parsedCallIso && new Date(parsedCallIso).getTime() > Date.now() + 2 * 60 * 1000;
+          if (isGenuineFutureSchedule) {
             leadUpdates.preferred_call_time = parsedCallIso;
-            leadUpdates.call_status = "pending"; // Overwrite old status, arms the scheduled call!
+            leadUpdates.call_status = "pending"; // Arms the FUTURE scheduled call!
             extractedDataPoints.preferred_call_time = parsedCallIso;
             extractedDataPoints.call_preferred_time = parsedCallIso;
             delete extractedDataPoints.preffered_call_time;
 
-            // Create CRM Task for scheduled call
+            // Create CRM Task for future scheduled call
             await supabase.from("crm_tasks").insert({
               lead_id: updatedLog.lead_id,
               title: "AI Call: Scheduled Follow-up (ElevenLabs Voice Agent)",
               due_date: parsedCallIso,
               is_completed: false,
             });
-
-            // If scheduled time is due immediately (<= now) and auto-calling is enabled, trigger immediately!
-            if (new Date(parsedCallIso).getTime() <= Date.now() + 60000 && elSettings?.is_auto_calling_enabled) {
-              const { data: curContact } = await supabase
-                .from("contacts")
-                .select("phone_number")
-                .eq("id", updatedLog.contact_id)
-                .maybeSingle();
-              if (curContact?.phone_number) {
-                await executeElevenLabsCall(updatedLog.lead_id, curContact.phone_number, elSettings);
-              }
-            }
+          } else {
+            // Past or echoed call time from the call that just completed:
+            // Never re-arm to 'pending'. Keep call_status as the final call result ('completed' or 'failed').
+            delete extractedDataPoints.preffered_call_time;
           }
         }
 

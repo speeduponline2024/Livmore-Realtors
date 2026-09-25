@@ -328,9 +328,10 @@ Deno.serve(async (req: Request) => {
                             extractedDataPoints.call_time;
         if (rawCallTime) {
           const parsedIso = parseDateToIso(rawCallTime);
-          if (parsedIso) {
+          const isGenuineFutureSchedule = parsedIso && new Date(parsedIso).getTime() > Date.now() + 2 * 60 * 1000;
+          if (isGenuineFutureSchedule) {
             leadUpdates.preferred_call_time = parsedIso;
-            leadUpdates.call_status = "pending"; // Overwrite old status, arms the scheduled call!
+            leadUpdates.call_status = "pending"; // Arms the FUTURE scheduled call!
             extractedDataPoints.preferred_call_time = parsedIso;
             extractedDataPoints.call_preferred_time = parsedIso;
             delete extractedDataPoints.preffered_call_time;
@@ -342,6 +343,10 @@ Deno.serve(async (req: Request) => {
               due_date: parsedIso,
               is_completed: false,
             });
+          } else {
+            // Past or echoed call time from the call that just ended:
+            // Do NOT re-arm to 'pending'. Keep call_status as the final call result ('completed' or 'failed').
+            delete extractedDataPoints.preffered_call_time;
           }
         }
 
