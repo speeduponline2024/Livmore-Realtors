@@ -251,6 +251,36 @@ Deno.serve(async (req: Request) => {
     });
   }
 
+  // Helper to resolve lead stage by slug, name, or fuzzy match
+  async function resolveStage(stageInput: string): Promise<{ id: string; name: string; slug: string } | null> {
+    if (!stageInput || typeof stageInput !== "string") return null;
+    const clean = stageInput.trim();
+    if (!clean) return null;
+    const slugified = clean.toLowerCase().replace(/\s+/g, "-").replace(/[^a-z0-9-]/g, "");
+
+    const { data: allStages } = await supabase.from("crm_stages").select("id, slug, name");
+    if (!allStages || allStages.length === 0) return null;
+
+    // 1. Exact slug match
+    let matched = allStages.find((s: any) => s.slug?.toLowerCase() === slugified);
+    if (matched) return matched;
+
+    // 2. Exact name match (case-insensitive)
+    matched = allStages.find((s: any) => s.name?.toLowerCase() === clean.toLowerCase());
+    if (matched) return matched;
+
+    // 3. Substring / contains match
+    matched = allStages.find((s: any) => 
+      s.name?.toLowerCase().includes(clean.toLowerCase()) || 
+      clean.toLowerCase().includes(s.name?.toLowerCase()) ||
+      s.slug?.toLowerCase().includes(slugified) ||
+      slugified.includes(s.slug?.toLowerCase())
+    );
+    if (matched) return matched;
+
+    return null;
+  }
+
   // Direct GET request for call history
   const queryPhone = reqUrl.searchParams.get("phone") || 
                      reqUrl.searchParams.get("phone_number") || 
@@ -1119,6 +1149,7 @@ Deno.serve(async (req: Request) => {
     // Action 4B: Trigger Smart Follow-up Webhook to n8n AI Agent
     if (action === "trigger_followup_webhook" || action === "dispatch_followup") {
       const phone_number = body.phone_number || body.phone || body.mobile || body.mobile_number || headerPhone;
+      const lead_id = body.lead_id || headerLeadId;
       const targetWebhookUrl = body.webhook_url || autoSettings?.outbound_webhook_url;
 
       if (!phone_number) {
@@ -1253,10 +1284,10 @@ Deno.serve(async (req: Request) => {
 
       // 5. Retrieve & Format Previous Follow-up Information as a SINGLE STRING
       let previousFollowupsStr = "No previous follow-up recorded yet.";
-      let followupEntries: any[] = [];
+      const rawFollowups: any[] = [];
 
       if (Array.isArray(lead?.custom_variables?.followup_history) && lead.custom_variables.followup_history.length > 0) {
-        followupEntries = lead.custom_variables.followup_history;
+        rawFollowups.push(...lead.custom_variables.followup_history);
       } else if (lead?.id) {
         const { data: fNotes } = await supabase
           .from("crm_notes")
@@ -1264,17 +1295,34 @@ Deno.serve(async (req: Request) => {
           .eq("lead_id", lead.id)
           .ilike("content", "%[Follow-up Action%")
           .order("created_at", { ascending: true });
+
         if (fNotes && fNotes.length > 0) {
-          followupEntries = fNotes.map((n: any, i: number) => ({
-            round: i + 1,
-            timestamp: n.created_at,
-            note: n.content,
-          }));
+          fNotes.forEach((n: any) => {
+            const content = n.content || "";
+            const actionMatch = content.match(/\[Follow-up Action:\s*([^\]]+)\]/i);
+            const templateMatch = content.match(/Template:\s*([^\n\r|]+)/i);
+            const callTimeMatch = content.match(/(?:Call at|Scheduled Call at)\s*([^\n\r|]+)/i);
+            const agendaMatch = content.match(/Agenda:\s*([^\n\r]+)/i);
+            const reasonMatch = content.match(/Reason:\s*([^\n\r]+)/i);
+            const noteMatch = content.match(/Internal Note:\s*([^\n\r]+)/i);
+            const stageMatch = content.match(/(?:Lead Stage|Stage):\s*([^\n\r]+)/i);
+
+            rawFollowups.push({
+              timestamp: n.created_at,
+              follow_up_type: actionMatch ? actionMatch[1].trim().toLowerCase() : "template",
+              template_name: templateMatch ? templateMatch[1].trim() : null,
+              call_time: callTimeMatch ? callTimeMatch[1].trim() : null,
+              call_agenda: agendaMatch ? agendaMatch[1].trim() : null,
+              reason: reasonMatch ? reasonMatch[1].trim() : null,
+              internal_note: noteMatch ? noteMatch[1].trim() : null,
+              lead_stage: stageMatch ? stageMatch[1].trim() : null,
+            });
+          });
         }
       }
 
-      if (followupEntries.length > 0) {
-        previousFollowupsStr = followupEntries.map((f: any, idx: number) => {
+      if (rawFollowups.length > 0) {
+        previousFollowupsStr = rawFollowups.map((f: any, idx: number) => {
           let dateStr = f.timestamp || new Date().toISOString();
           try {
             dateStr = new Date(dateStr).toLocaleString("en-IN", {
@@ -1287,17 +1335,15 @@ Deno.serve(async (req: Request) => {
             });
           } catch {}
 
-          if (f.note) {
-            return `Follow-up ${idx + 1} (${dateStr}):\n${f.note}`;
-          }
+          const fType = f.follow_up_type || f.action || "template";
+          const tName = f.template_name ? f.template_name : "N/A";
+          const cTime = f.call_time ? f.call_time : "N/A";
+          const cAgenda = f.call_agenda ? f.call_agenda : "N/A";
+          const rReason = f.reason ? f.reason : "N/A";
+          const iNote = f.internal_note ? f.internal_note : "N/A";
+          const lStage = f.lead_stage ? `\n• Lead Stage: ${f.lead_stage}` : "";
 
-          const actionType = f.follow_up_type || "template";
-          let details = "";
-          if (actionType === "template") details = `Template Sent: ${f.template_name || "N/A"}`;
-          else if (actionType === "call") details = `Scheduled Call: ${f.call_time || "N/A"}${f.call_agenda ? ` | Agenda: ${f.call_agenda}` : ""}`;
-          else if (actionType === "none") details = `Status: Moved to Dormant`;
-
-          return `Follow-up ${idx + 1} (${dateStr}): Action: ${actionType} | ${details}\nReason: ${f.reason || "N/A"}\nInternal Note: ${f.internal_note || "N/A"}`;
+          return `Follow-up ${idx + 1} (${dateStr}):\n• Follow-up Type: ${fType}\n• Template Message: ${tName}\n• Call Time: ${cTime}\n• Call Agenda: ${cAgenda}\n• Reason: ${rReason}\n• Internal Note: ${iNote}${lStage}`;
         }).join("\n\n");
       }
 
@@ -1309,29 +1355,48 @@ Deno.serve(async (req: Request) => {
         lastActivityAt = lastCallDate;
       }
 
-      // 6. Construct Outbound Webhook Payload with SINGLE STRING formats (No lead_id, No anchor_type)
+      // 6. Construct Outbound Webhook Payload with discrete top-level variables matching user requirement:
+      // 1st: event, 2nd: timestamp, 3rd: phone_number, then lead_stage, then source, contact_name, etc.
+      const leadStage = lead?.stage?.name || "Lead";
+      const customVars = lead?.custom_variables || {};
+      const leadSource = lead?.source || customVars.source || customVars.lead_source || "WhatsApp Inbound";
+      const contactName = contact?.name || lead?.title || "Customer";
+      const budget = lead?.budget || customVars.budget || null;
+      const configuration = lead?.configuration || customVars.configuration || null;
+      const preferredLocation = lead?.preferred_location || customVars.preferred_location || null;
+      const preferredCallTime = lead?.preferred_call_time || customVars.call_preferred_time || customVars.preferred_call_time || null;
+
       const followupPayload = {
         event: "followup_trigger_due",
         timestamp: new Date().toISOString(),
         phone_number: contact?.phone_number || cleanPhone,
+        lead_stage: leadStage,
+        source: leadSource,
+        contact_name: contactName,
+        budget: budget,
+        configuration: configuration,
+        preferred_location: preferredLocation,
+        preferred_call_time: preferredCallTime,
+        conversation_history: conversationHistory,
+        call_history: callHistory,
+        previous_followups: previousFollowupsStr,
         trigger: {
           condition: "24h_inactivity",
           description: "Follow-up triggered: 24 hours of inactivity across all communication",
         },
         contact: {
-          name: contact?.name || lead?.title || "Customer",
+          name: contactName,
           phone_number: contact?.phone_number || cleanPhone,
         },
         lead: {
-          stage: lead?.stage?.name || "Lead",
-          budget: lead?.budget || null,
-          configuration: lead?.configuration || null,
-          preferred_call_time: lead?.preferred_call_time || lead?.custom_variables?.call_preferred_time || null,
-          custom_variables: lead?.custom_variables || {},
+          stage: leadStage,
+          source: leadSource,
+          budget: budget,
+          configuration: configuration,
+          preferred_call_time: preferredCallTime,
+          custom_variables: customVars,
         },
-        conversation_history: conversationHistory,
-        call_history: callHistory,
-        previous_followups: previousFollowupsStr,
+        custom_variables: customVars,
       };
 
       // 7. Dispatch Webhook if URL provided
@@ -1391,6 +1456,7 @@ Deno.serve(async (req: Request) => {
       const call_agenda = body.call_agenda || body.agenda || body.call_reason || body.topic || "";
       const reason = body.reason || body.follow_up_reason || body.notes || "";
       const internal_note = body.internal_note || body.note || body.agent_note || "";
+      const incomingStage = body.lead_stage || body.stage || body.stage_name || body.stage_slug || body.leadStage;
 
       if (!phone_number) {
         return new Response(JSON.stringify({ error: "Missing phone_number. Phone number is required as the unique identifier per lead." }), {
@@ -1704,14 +1770,23 @@ Deno.serve(async (req: Request) => {
         }
       }
 
-      // EXECUTE ACTION 3: NONE (MOVE LEAD TO DORMANT)
-      if (follow_up_type === "none") {
-        if (lead?.id) {
-          const { data: stages } = await supabase.from("crm_stages").select("id, slug, name");
-          const dormantStage =
-            stages?.find((s: any) => s.slug === "dormant" || s.name.toLowerCase().includes("dormant")) ||
-            stages?.find((s: any) => s.slug === "lost");
+      // HANDLE EXPLICIT LEAD STAGE UPDATE (Requested by external agent or post-call webhook)
+      let matchedStage: any = null;
+      if (incomingStage && typeof incomingStage === "string" && incomingStage.trim()) {
+        matchedStage = await resolveStage(incomingStage);
+        if (matchedStage && lead?.id) {
+          await supabase
+            .from("crm_leads")
+            .update({ stage_id: matchedStage.id, updated_at: new Date().toISOString() })
+            .eq("id", lead.id);
+          executionResult.updated_lead_stage = matchedStage.name;
+        }
+      }
 
+      // EXECUTE ACTION 3: NONE (MOVE LEAD TO DORMANT IF NO EXPLICIT STAGE PROVIDED)
+      if (follow_up_type === "none" && !matchedStage) {
+        if (lead?.id) {
+          const dormantStage = await resolveStage("dormant") || await resolveStage("lost");
           if (dormantStage) {
             await supabase
               .from("crm_leads")
@@ -1731,7 +1806,10 @@ Deno.serve(async (req: Request) => {
             ? `Scheduled AI Call at ${call_time || "N/A"}${call_agenda ? ` | Agenda: ${call_agenda}` : ""}`
             : "No action required - Moved lead to Dormant";
 
-        const noteContent = `[Follow-up Action: ${follow_up_type.toUpperCase()}]\n${actionDetails}\nReason: ${reason || "N/A"}\nInternal Note: ${internal_note || "N/A"}`;
+        let noteContent = `[Follow-up Action: ${follow_up_type.toUpperCase()}]\n${actionDetails}\nReason: ${reason || "N/A"}\nInternal Note: ${internal_note || "N/A"}`;
+        if (matchedStage) {
+          noteContent += `\nLead Stage: ${matchedStage.name}`;
+        }
 
         await supabase.from("crm_notes").insert({
           lead_id: lead.id,
@@ -1753,6 +1831,7 @@ Deno.serve(async (req: Request) => {
           call_agenda: call_agenda || null,
           reason: reason || null,
           internal_note: internal_note || null,
+          lead_stage: matchedStage ? matchedStage.name : (lead?.stage?.name || null),
         };
 
         const mergedVars = {
@@ -1898,13 +1977,12 @@ Deno.serve(async (req: Request) => {
       // Handle stage update if provided
       if (stage_id && !isEmptyValue(stage_id)) {
         updates.stage_id = stage_id;
-      } else if (stage_slug && !isEmptyValue(stage_slug)) {
-        const { data: stage } = await supabase
-          .from("crm_stages")
-          .select("id")
-          .eq("slug", String(stage_slug).trim())
-          .maybeSingle();
-        if (stage) updates.stage_id = stage.id;
+      } else {
+        const potentialStage = stage_slug || body.lead_stage || body.stage || body.stage_name;
+        if (potentialStage && !isEmptyValue(potentialStage)) {
+          const matched = await resolveStage(String(potentialStage));
+          if (matched) updates.stage_id = matched.id;
+        }
       }
 
       // Dedicated column set on crm_leads table
@@ -2702,6 +2780,13 @@ Be strictly factual, unambiguous, and concise (max 3-4 sentences).`,
         if (extractedDataPoints.site_visit_datetime) {
           const parsedIso = parseDateToIso(extractedDataPoints.site_visit_datetime);
           leadUpdates.preferred_call_time = parsedIso || extractedDataPoints.site_visit_datetime;
+        }
+        const stageCandidate = extractedDataPoints.lead_stage || extractedDataPoints.stage || extractedDataPoints.stage_name;
+        if (stageCandidate) {
+          const matchedStg = await resolveStage(String(stageCandidate));
+          if (matchedStg) {
+            leadUpdates.stage_id = matchedStg.id;
+          }
         }
         if (Object.keys(extractedDataPoints).length > 0) {
           const { data: curLead } = await supabase.from("crm_leads").select("custom_variables").eq("id", updatedLog.lead_id).single();

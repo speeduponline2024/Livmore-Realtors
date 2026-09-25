@@ -85,6 +85,7 @@ export interface CrmLead {
   budget: string | null;
   preferred_location: string | null;
   timeline: string | null;
+  source?: string | null;
   preferred_call_time?: string | null;
   call_status?: 'pending' | 'calling' | 'completed' | 'no-answer' | 'failed';
   priority: 'low' | 'medium' | 'high' | 'urgent';

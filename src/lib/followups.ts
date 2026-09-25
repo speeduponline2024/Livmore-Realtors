@@ -30,6 +30,7 @@ export interface FollowupActionRecord {
   call_agenda?: string | null;
   reason?: string | null;
   internal_note?: string | null;
+  lead_stage?: string | null;
   timestamp: string;
 }
 
@@ -124,6 +125,7 @@ export function extractFollowupActionsFromLeads(leads: CrmLead[]): FollowupActio
             call_agenda: item.call_agenda || null,
             reason: item.reason || null,
             internal_note: item.internal_note || null,
+            lead_stage: item.lead_stage || null,
             timestamp: item.timestamp || new Date().toISOString(),
           });
         }
@@ -360,6 +362,8 @@ export function formatUnifiedCalls(calls: CallLog[]): string {
 }
 
 // Single-string previous follow-ups formatter
+// Strictly lists every attribute received from the payload:
+// Follow-up Type, Template Message, Call Time, Call Agenda, Reason, Internal Note, Lead Stage
 export function formatUnifiedPreviousFollowups(
   followupHistory?: any[],
   notes?: CrmNote[]
@@ -367,26 +371,27 @@ export function formatUnifiedPreviousFollowups(
   const entries: Array<{
     round: number;
     timestamp: string;
-    action: string;
-    details: string;
-    reason: string;
-    internal_note: string;
+    follow_up_type: string;
+    template_name?: string | null;
+    call_time?: string | null;
+    call_agenda?: string | null;
+    reason?: string | null;
+    internal_note?: string | null;
+    lead_stage?: string | null;
   }> = [];
 
   if (Array.isArray(followupHistory) && followupHistory.length > 0) {
     followupHistory.forEach((f, idx) => {
-      let details = '';
-      if (f.follow_up_type === 'template') details = `Template Sent: ${f.template_name || 'N/A'}`;
-      else if (f.follow_up_type === 'call') details = `Scheduled Call at ${f.call_time || 'N/A'}${f.call_agenda ? ` | Agenda: ${f.call_agenda}` : ''}`;
-      else if (f.follow_up_type === 'none') details = 'Moved to Dormant';
-
       entries.push({
         round: idx + 1,
         timestamp: f.timestamp || new Date().toISOString(),
-        action: f.follow_up_type || 'template',
-        details,
-        reason: f.reason || 'N/A',
-        internal_note: f.internal_note || 'N/A',
+        follow_up_type: f.follow_up_type || f.action || 'template',
+        template_name: f.template_name || null,
+        call_time: f.call_time || null,
+        call_agenda: f.call_agenda || null,
+        reason: f.reason || null,
+        internal_note: f.internal_note || null,
+        lead_stage: f.lead_stage || null,
       });
     });
   } else if (notes && notes.length > 0) {
@@ -394,18 +399,23 @@ export function formatUnifiedPreviousFollowups(
     actionNotes.forEach((n, idx) => {
       const content = n.content || '';
       const actionMatch = content.match(/\[Follow-up Action:\s*([^\]]+)\]/i);
-      const reasonMatch = content.match(/Reason:\s*([^\n]+)/i);
-      const noteMatch = content.match(/Internal Note:\s*([^\n]+)/i);
-      const lines = content.split('\n').filter(Boolean);
-      const details = lines.length > 1 ? lines[1] : content;
+      const templateMatch = content.match(/Template:\s*([^\n\r|]+)/i);
+      const callTimeMatch = content.match(/(?:Call at|Scheduled Call at)\s*([^\n\r|]+)/i);
+      const agendaMatch = content.match(/Agenda:\s*([^\n\r]+)/i);
+      const reasonMatch = content.match(/Reason:\s*([^\n\r]+)/i);
+      const noteMatch = content.match(/Internal Note:\s*([^\n\r]+)/i);
+      const stageMatch = content.match(/(?:Lead Stage|Stage):\s*([^\n\r]+)/i);
 
       entries.push({
         round: idx + 1,
         timestamp: n.created_at,
-        action: actionMatch ? actionMatch[1].trim() : 'action',
-        details: details.trim(),
-        reason: reasonMatch ? reasonMatch[1].trim() : 'N/A',
-        internal_note: noteMatch ? noteMatch[1].trim() : 'N/A',
+        follow_up_type: actionMatch ? actionMatch[1].trim().toLowerCase() : 'template',
+        template_name: templateMatch ? templateMatch[1].trim() : null,
+        call_time: callTimeMatch ? callTimeMatch[1].trim() : null,
+        call_agenda: agendaMatch ? agendaMatch[1].trim() : null,
+        reason: reasonMatch ? reasonMatch[1].trim() : null,
+        internal_note: noteMatch ? noteMatch[1].trim() : null,
+        lead_stage: stageMatch ? stageMatch[1].trim() : null,
       });
     });
   }
@@ -430,11 +440,101 @@ export function formatUnifiedPreviousFollowups(
         dateStr = e.timestamp;
       }
 
-      if (e.details && !e.reason && !e.internal_note) {
-        return `Follow-up ${e.round} (${dateStr}):\n${e.details}`;
-      }
+      const fType = e.follow_up_type || 'template';
+      const tName = e.template_name ? e.template_name : 'N/A';
+      const cTime = e.call_time ? e.call_time : 'N/A';
+      const cAgenda = e.call_agenda ? e.call_agenda : 'N/A';
+      const rReason = e.reason ? e.reason : 'N/A';
+      const iNote = e.internal_note ? e.internal_note : 'N/A';
+      const lStage = e.lead_stage ? `\n• Lead Stage: ${e.lead_stage}` : '';
 
-      return `Follow-up ${e.round} (${dateStr}): Action: ${e.action} | ${e.details}\nReason: ${e.reason}\nInternal Note: ${e.internal_note}`;
+      return `Follow-up ${e.round} (${dateStr}):\n• Follow-up Type: ${fType}\n• Template Message: ${tName}\n• Call Time: ${cTime}\n• Call Agenda: ${cAgenda}\n• Reason: ${rReason}\n• Internal Note: ${iNote}${lStage}`;
     })
     .join('\n\n');
+}
+
+export interface UnifiedFollowupPayload {
+  event: string;
+  timestamp: string;
+  phone_number: string;
+  lead_stage: string;
+  source: string;
+  contact_name: string;
+  budget: string | null;
+  configuration: string | null;
+  preferred_location: string | null;
+  preferred_call_time: string | null;
+  conversation_history: string;
+  call_history: string;
+  previous_followups: string;
+  trigger: {
+    condition: string;
+    description: string;
+  };
+  contact: {
+    name: string;
+    phone_number: string;
+  };
+  lead: {
+    stage: string;
+    source: string;
+    budget: string | null;
+    configuration: string | null;
+    preferred_call_time: string | null;
+    custom_variables: Record<string, any>;
+  };
+  custom_variables: Record<string, any>;
+}
+
+export function buildUnifiedFollowupPayload(params: {
+  phone_number: string;
+  contact_name: string;
+  lead_stage: string;
+  source?: string | null;
+  budget?: string | null;
+  configuration?: string | null;
+  preferred_location?: string | null;
+  preferred_call_time?: string | null;
+  conversation_history: string;
+  call_history: string;
+  previous_followups: string;
+  custom_variables?: Record<string, any>;
+  trigger_description?: string;
+}): UnifiedFollowupPayload {
+  const cleanPhone = String(params.phone_number).replace(/\D/g, '');
+  const customVars = params.custom_variables || {};
+  const leadSource = params.source || customVars.source || customVars.lead_source || 'WhatsApp Inbound';
+
+  return {
+    event: 'followup_trigger_due',
+    timestamp: new Date().toISOString(),
+    phone_number: cleanPhone,
+    lead_stage: params.lead_stage || 'Lead',
+    source: leadSource,
+    contact_name: params.contact_name || 'Customer',
+    budget: params.budget || customVars.budget || null,
+    configuration: params.configuration || customVars.configuration || null,
+    preferred_location: params.preferred_location || customVars.preferred_location || null,
+    preferred_call_time: params.preferred_call_time || customVars.call_preferred_time || customVars.preferred_call_time || null,
+    conversation_history: params.conversation_history,
+    call_history: params.call_history,
+    previous_followups: params.previous_followups,
+    trigger: {
+      condition: '24h_inactivity',
+      description: params.trigger_description || 'Follow-up triggered: 24 hours of inactivity across all communication',
+    },
+    contact: {
+      name: params.contact_name || 'Customer',
+      phone_number: cleanPhone,
+    },
+    lead: {
+      stage: params.lead_stage || 'Lead',
+      source: leadSource,
+      budget: params.budget || customVars.budget || null,
+      configuration: params.configuration || customVars.configuration || null,
+      preferred_call_time: params.preferred_call_time || customVars.call_preferred_time || customVars.preferred_call_time || null,
+      custom_variables: customVars,
+    },
+    custom_variables: customVars,
+  };
 }

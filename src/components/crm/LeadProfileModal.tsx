@@ -32,7 +32,8 @@ import {
   formatUnifiedConversation, 
   formatUnifiedCalls, 
   formatUnifiedPreviousFollowups, 
-  saveFollowupAction 
+  saveFollowupAction,
+  buildUnifiedFollowupPayload 
 } from '@/lib/followups';
 import type { MediaItem } from '@/components/media/MediaLibraryView';
 import type { CrmLead, CrmStage, CrmTask, CrmNote, Message, Conversation, CallLog, Contact } from '@/types/database';
@@ -615,52 +616,31 @@ export const LeadProfileModal: React.FC<LeadProfileModalProps> = ({
 
       const followupSettings = getFollowupSettings();
 
-      // Build clean outbound payload strictly matching user specifications (no lead_id, no anchor_type)
-      const followupPayload = {
-        event: 'followup_trigger_due',
-        timestamp: new Date().toISOString(),
+      // Build clean outbound payload strictly matching user specifications (discrete top-level variables)
+      const followupPayload = buildUnifiedFollowupPayload({
         phone_number: phone,
-        trigger: {
-          condition: '24h_inactivity',
-          description: 'Manual follow-up triggered from CRM Lead Profile',
-        },
-        contact: {
-          name: currentLead.contact?.name || 'Unnamed Lead',
-          phone_number: phone,
-        },
-        lead: {
-          stage: currentLead.stage?.name || 'New',
-          budget: currentLead.budget || null,
-          configuration: currentLead.configuration || null,
-          preferred_call_time: currentLead.preferred_call_time || null,
-          custom_variables: currentLead.custom_variables || {},
-        },
+        contact_name: currentLead.contact?.name || currentLead.title || 'Customer',
+        lead_stage: currentLead.stage?.name || 'Lead',
+        source: currentLead.source || currentLead.custom_variables?.source,
+        budget: currentLead.budget,
+        configuration: currentLead.configuration,
+        preferred_location: currentLead.preferred_location,
+        preferred_call_time: currentLead.preferred_call_time,
         conversation_history: conversationHistory,
         call_history: callHistory,
         previous_followups: previousFollowups,
-      };
+        custom_variables: currentLead.custom_variables || {},
+        trigger_description: 'Manual follow-up triggered from CRM Lead Profile',
+      });
 
-      // 1. Direct dispatch to configured outbound webhook URL
-      if (followupSettings.webhook_url && followupSettings.webhook_url.trim()) {
-        try {
-          await fetch(followupSettings.webhook_url.trim(), {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(followupPayload),
-            mode: 'no-cors',
-          });
-        } catch (postErr) {
-          console.warn('Direct webhook POST notice:', postErr);
-        }
-      }
-
-      // 2. Also notify backend automation-api if deployed
+      // 1. Primary & Reliable Dispatch: Server-to-server via automation-api (guarantees pure application/json with no browser CORS downgrades)
       try {
         await fetch(`${import.meta.env.VITE_SUPABASE_URL || 'https://doucnsvarxdttarrxafg.supabase.co'}/functions/v1/automation-api`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
             'Authorization': `Bearer ${import.meta.env.VITE_SUPABASE_ANON_KEY}`,
+            'x-api-key': 'liv_sec_53227e83b0416803263b1e1f645c302b',
           },
           body: JSON.stringify({
             action: 'trigger_followup_webhook',
@@ -668,17 +648,33 @@ export const LeadProfileModal: React.FC<LeadProfileModalProps> = ({
             webhook_url: followupSettings.webhook_url,
           }),
         });
-      } catch {}
+      } catch (backendErr) {
+        console.warn('Backend automation-api webhook dispatch notice:', backendErr);
+      }
+
+      // 2. Direct browser dispatch fallback (without mode: 'no-cors' so Content-Type remains application/json)
+      if (followupSettings.webhook_url && followupSettings.webhook_url.trim()) {
+        try {
+          await fetch(followupSettings.webhook_url.trim(), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(followupPayload),
+          });
+        } catch {
+          // Direct browser fetch hit CORS or network boundary; backend edge function handled the delivery
+        }
+      }
 
       // Save a local record so operator gets immediate feedback in dashboard
       saveFollowupAction({
         lead_id: currentLead.id,
-        contact_name: currentLead.contact?.name || 'Lead',
+        contact_name: currentLead.contact?.name || 'Unnamed Lead',
         phone_number: phone,
         follow_up_type: 'template',
-        template_name: 'Manual Follow-up Triggered',
+        template_name: 'Webhook Triggered',
         reason: 'Manual trigger from Lead Profile Modal',
-        internal_note: 'Dispatched conversation and call history to external Follow-up Agent',
+        internal_note: 'Dispatched full context to external follow-up webhook',
+        lead_stage: currentLead.stage?.name || 'Lead',
       });
 
       toastSuccess('Follow-up Triggered', `Lead data and conversation history dispatched to Follow-up Agent!`);

@@ -46,6 +46,7 @@ import {
   formatUnifiedConversation,
   formatUnifiedCalls,
   formatUnifiedPreviousFollowups,
+  buildUnifiedFollowupPayload,
   type FollowupSettings,
   type FollowupCandidate,
   type FollowupActionRecord,
@@ -274,52 +275,31 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
         notes || candidateLead?.notes
       );
 
-      // Build clean outbound payload strictly matching user specifications (no lead_id, no anchor_type)
-      const followupPayload = {
-        event: 'followup_trigger_due',
-        timestamp: new Date().toISOString(),
+      // Build clean outbound payload strictly matching user specifications (discrete top-level variables)
+      const followupPayload = buildUnifiedFollowupPayload({
         phone_number: candidate.phone_number,
-        trigger: {
-          condition: '24h_inactivity',
-          description: 'Follow-up triggered: 24 hours of inactivity across all communication',
-        },
-        contact: {
-          name: candidate.contact_name,
-          phone_number: candidate.phone_number,
-        },
-        lead: {
-          stage: candidate.stage_name,
-          budget: candidate.budget || null,
-          configuration: candidate.configuration || null,
-          preferred_call_time: candidateLead?.preferred_call_time || null,
-          custom_variables: candidateLead?.custom_variables || {},
-        },
+        contact_name: candidate.contact_name,
+        lead_stage: candidate.stage_name,
+        source: candidateLead?.source || candidateLead?.custom_variables?.source,
+        budget: candidate.budget || candidateLead?.budget,
+        configuration: candidate.configuration || candidateLead?.configuration,
+        preferred_location: candidateLead?.preferred_location,
+        preferred_call_time: candidateLead?.preferred_call_time,
         conversation_history: conversationHistory,
         call_history: callHistory,
         previous_followups: previousFollowups,
-      };
+        custom_variables: candidateLead?.custom_variables || {},
+        trigger_description: 'Follow-up triggered: 24 hours of inactivity across all communication',
+      });
 
-      // 1. Direct dispatch to configured outbound webhook URL
-      if (followupSettings.webhook_url && followupSettings.webhook_url.trim()) {
-        try {
-          await fetch(followupSettings.webhook_url.trim(), {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(followupPayload),
-            mode: 'no-cors',
-          });
-        } catch (postErr) {
-          console.warn('Direct webhook POST notice:', postErr);
-        }
-      }
-
-      // 2. Also notify backend automation-api if deployed
+      // 1. Primary & Reliable Dispatch: Server-to-server via automation-api (guarantees pure application/json with no browser CORS downgrades)
       try {
         await fetch(`${import.meta.env.VITE_SUPABASE_URL || 'https://doucnsvarxdttarrxafg.supabase.co'}/functions/v1/automation-api`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
             'Authorization': `Bearer ${import.meta.env.VITE_SUPABASE_ANON_KEY}`,
+            'x-api-key': 'liv_sec_53227e83b0416803263b1e1f645c302b',
           },
           body: JSON.stringify({
             action: 'trigger_followup_webhook',
@@ -327,7 +307,22 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
             webhook_url: followupSettings.webhook_url,
           }),
         });
-      } catch {}
+      } catch (backendErr) {
+        console.warn('Backend automation-api webhook dispatch notice:', backendErr);
+      }
+
+      // 2. Direct browser dispatch fallback (without mode: 'no-cors' so Content-Type remains application/json)
+      if (followupSettings.webhook_url && followupSettings.webhook_url.trim()) {
+        try {
+          await fetch(followupSettings.webhook_url.trim(), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(followupPayload),
+          });
+        } catch {
+          // Direct browser fetch hit CORS or network boundary; backend edge function handled the delivery
+        }
+      }
 
       toastSuccess(`Lead data & conversation history sent to Follow-up Agent for ${candidate.contact_name}!`);
 
@@ -340,6 +335,7 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
         template_name: 'Webhook Triggered',
         reason: 'Manual trigger from Follow-up Dashboard',
         internal_note: `Dispatched full context (inactivity: ${candidate.hours_inactive}h) to external webhook`,
+        lead_stage: candidate.stage_name,
       });
       fetchData();
     } catch (err: unknown) {
@@ -1277,9 +1273,14 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
                               <span className="text-[10px] text-muted-foreground shrink-0">{dateStr}</span>
                             </div>
 
-                            {/* Action Type Badge */}
-                            <div>
+                            {/* Action Type Badge & Lead Stage */}
+                            <div className="flex items-center gap-2 flex-wrap">
                               {getActionBadge(act.follow_up_type, act.template_name, act.call_time)}
+                              {act.lead_stage && (
+                                <span className="text-[10px] font-semibold text-primary px-2 py-0.5 rounded-md bg-primary/10 border border-primary/20">
+                                  Stage: {act.lead_stage}
+                                </span>
+                              )}
                             </div>
 
                             {/* Call Agenda if Call */}
@@ -1715,27 +1716,19 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
                     event: "followup_trigger_due",
                     timestamp: new Date().toISOString(),
                     phone_number: "919876543210",
-                    trigger: {
-                      condition: "24h_inactivity",
-                      hours_inactive: 24,
-                      description: "Follow-up triggered: 24 hours of inactivity across all channels"
-                    },
-                    contact: {
-                      name: "Lead Name",
-                      phone_number: "919876543210"
-                    },
-                    lead: {
-                      stage: "Call Completed",
-                      budget: "₹1.2 Cr",
-                      configuration: "Villa Plot",
-                      preferred_call_time: "2026-09-26T14:30:00+05:30",
-                      custom_variables: {
-                        preferred_location: "Prime Belt"
-                      }
-                    },
+                    lead_stage: "Site Visit Scheduled",
+                    source: "Meta Ads",
+                    contact_name: "Rahul Sharma",
+                    budget: "₹1.2 Cr - 1.5 Cr",
+                    configuration: "3 BHK Villa",
+                    preferred_location: "Prime Belt",
+                    preferred_call_time: "2026-09-26T14:30:00+05:30",
                     conversation_history: "[Sep 24, 2026, 10:30 AM] Customer: Hi, please share the project brochure.\n[Sep 24, 2026, 10:32 AM] Business (Template: livmore_brochure_invite): Thank you for your interest! Here is the latest brochure.\n[Sep 24, 2026, 11:15 AM] Customer: What are the payment schemes available?\n[Sep 24, 2026, 11:20 AM] Business: We have construction-linked and flexible milestone plans.",
                     call_history: "Call 1 (Sep 24, 2026, 04:00 PM): Status: completed | Duration: 58s\nSummary: AI agent answered query regarding plot plans and pricing. Client requested callback on Saturday for site visit booking.",
-                    previous_followups: "No previous follow-up recorded yet."
+                    previous_followups: "Follow-up 1 (Sep 24, 2026, 05:00 PM):\n• Follow-up Type: template\n• Template Message: township_3d_walkthrough\n• Call Time: N/A\n• Call Agenda: N/A\n• Reason: Inactivity 24 hours\n• Internal Note: Dispatched 3D walkthrough video\n• Lead Stage: Contacted",
+                    custom_variables: {
+                      preferred_location: "Prime Belt"
+                    }
                   }, null, 2))}
                   className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-border bg-card hover:bg-muted text-xs font-semibold text-foreground transition-colors cursor-pointer shrink-0"
                 >
@@ -1759,27 +1752,19 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
                   event: "followup_trigger_due",
                   timestamp: new Date().toISOString(),
                   phone_number: "919876543210",
-                  trigger: {
-                    condition: "24h_inactivity",
-                    hours_inactive: 24,
-                    description: "Follow-up triggered: 24 hours of inactivity across all channels"
-                  },
-                  contact: {
-                    name: "Lead Name",
-                    phone_number: "919876543210"
-                  },
-                  lead: {
-                    stage: "Call Completed",
-                    budget: "₹1.2 Cr",
-                    configuration: "Villa Plot",
-                    preferred_call_time: "2026-09-26T14:30:00+05:30",
-                    custom_variables: {
-                      preferred_location: "Prime Belt"
-                    }
-                  },
+                  lead_stage: "Site Visit Scheduled",
+                  source: "Meta Ads",
+                  contact_name: "Rahul Sharma",
+                  budget: "₹1.2 Cr - 1.5 Cr",
+                  configuration: "3 BHK Villa",
+                  preferred_location: "Prime Belt",
+                  preferred_call_time: "2026-09-26T14:30:00+05:30",
                   conversation_history: "[Sep 24, 2026, 10:30 AM] Customer: Hi, please share the project brochure.\n[Sep 24, 2026, 10:32 AM] Business (Template: livmore_brochure_invite): Thank you for your interest! Here is the latest brochure.\n[Sep 24, 2026, 11:15 AM] Customer: What are the payment schemes available?\n[Sep 24, 2026, 11:20 AM] Business: We have construction-linked and flexible milestone plans.",
                   call_history: "Call 1 (Sep 24, 2026, 04:00 PM): Status: completed | Duration: 58s\nSummary: AI agent answered query regarding plot plans and pricing. Client requested callback on Saturday for site visit booking.",
-                  previous_followups: "No previous follow-up recorded yet."
+                  previous_followups: "Follow-up 1 (Sep 24, 2026, 05:00 PM):\n• Follow-up Type: template\n• Template Message: township_3d_walkthrough\n• Call Time: N/A\n• Call Agenda: N/A\n• Reason: Inactivity 24 hours\n• Internal Note: Dispatched 3D walkthrough video\n• Lead Stage: Contacted",
+                  custom_variables: {
+                    preferred_location: "Prime Belt"
+                  }
                 }, null, 2)}</pre>
               </div>
             </div>
@@ -1793,7 +1778,7 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
                     <h3 className="text-sm font-bold text-foreground">Inbound Action Execution (POST /functions/v1/automation-api)</h3>
                   </div>
                   <p className="text-xs text-muted-foreground">
-                    When your external AI agent decides what to do, it POSTs back to our platform. It can send a <strong>template</strong>, schedule an AI <strong>call</strong>, or move the lead to <strong>none</strong> (dormant).
+                    When your external AI agent decides what to do, it POSTs back to our platform. It can send a <strong>template</strong>, schedule an AI <strong>call</strong>, move the lead to <strong>none</strong> (dormant), or update the <strong>lead_stage</strong>.
                   </p>
                 </div>
 
@@ -1803,6 +1788,7 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
                     action: "process_followup_action",
                     phone_number: "919876543210",
                     follow_up_type: "call",
+                    lead_stage: "Site Visit Scheduled",
                     template_name: "livmore_brochure_invite",
                     call_time: "2026-09-26T11:00:00+05:30",
                     call_agenda: "Discuss villa plot unit plans and schedule weekend site visit",
@@ -1831,6 +1817,7 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
                   action: "process_followup_action",
                   phone_number: "919876543210",
                   follow_up_type: "call", // "template" | "call" | "none"
+                  lead_stage: "Site Visit Scheduled", // Optional: automatically updates CRM lead stage!
                   template_name: "livmore_brochure_invite", // Required if follow_up_type is "template"
                   call_time: "2026-09-26T11:00:00+05:30",  // Mapped to preferred_call_time & call_status="pending"
                   call_agenda: "Discuss villa plot unit plans and schedule weekend site visit",
@@ -1845,6 +1832,7 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
                 <div className="space-y-1">
                   <p className="font-bold text-primary">Automatic Actions Handled by Platform:</p>
                   <ul className="text-muted-foreground text-[11px] list-disc list-inside space-y-0.5 leading-relaxed">
+                    <li><strong>lead_stage</strong>: Updates the CRM lead stage (e.g. <em>Site Visit Scheduled</em>, <em>Interested</em>, <em>Contacted</em>, <em>Meeting Scheduled</em>) automatically!</li>
                     <li><strong>template</strong>: Dispatches template message via Meta Cloud API, resets the 24h rolling clock, and logs reason &amp; note in CRM.</li>
                     <li><strong>call</strong>: Sets <code>preferred_call_time</code> to <code>call_time</code>, updates <code>call_status = 'pending'</code>, creates calendar task in <code>crm_tasks</code>, and injects <code>call_agenda</code> for ElevenLabs!</li>
                     <li><strong>none</strong>: Automatically moves the lead stage to <em>Dormant</em> with internal audit note.</li>
