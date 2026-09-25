@@ -1415,7 +1415,7 @@ Deno.serve(async (req: Request) => {
         ? autoSettings.followup_webhook_url.trim()
         : null;
 
-      // Idempotency guard per call_log_id: ensure follow-up agent is triggered at most ONCE per finished call
+      // 1. Atomic Idempotency Guard per call_log_id BEFORE calling external webhook
       let targetCallLog: any = null;
       if (call_log_id) {
         const { data: existingLog } = await supabase
@@ -1425,16 +1425,46 @@ Deno.serve(async (req: Request) => {
           .maybeSingle();
 
         targetCallLog = existingLog;
-        if (existingLog?.analysis?.followup_webhook_triggered === true) {
+        if (
+          existingLog?.analysis?.followup_webhook_triggered === true ||
+          existingLog?.analysis?.followup_webhook_in_flight === true
+        ) {
           return {
             success: true,
             skipped_duplicate: true,
-            message: "Follow-up webhook already triggered for this call_log_id.",
+            message: "Follow-up webhook already triggered or in-flight for this call_log_id.",
           };
+        }
+
+        // Atomically claim the lock in PostgreSQL using .is("analysis->followup_webhook_triggered", null)
+        // Only ONE concurrent request can ever match this WHERE clause and return a row!
+        if (existingLog && targetWebhookUrl) {
+          const { data: claimedRow } = await supabase
+            .from("call_logs")
+            .update({
+              analysis: {
+                ...(existingLog.analysis || {}),
+                followup_webhook_triggered: true,
+                followup_webhook_in_flight: true,
+                followup_webhook_triggered_at: new Date().toISOString(),
+              },
+            })
+            .eq("id", call_log_id)
+            .is("analysis->followup_webhook_triggered", null)
+            .select("id")
+            .maybeSingle();
+
+          if (!claimedRow) {
+            return {
+              success: true,
+              skipped_duplicate: true,
+              message: "Concurrent request already claimed follow-up webhook lock for this call_log_id.",
+            };
+          }
         }
       }
 
-      // 1. Resolve Contact & Lead
+      // 2. Resolve Contact & Lead
       let contact: any = null;
       let lead: any = null;
       let cleanPhone = phone_number ? String(phone_number).replace(/\D/g, "") : "";
@@ -1481,6 +1511,29 @@ Deno.serve(async (req: Request) => {
 
       if (!contact && !lead && !cleanPhone) {
         return { error: "Contact or Lead or phone_number not found", status: 404 };
+      }
+
+      // 3. Per-Lead Cooldown Guard (60 seconds): Prevent multiple triggers for the same lead within 60 seconds
+      if (lead?.id && params.trigger_condition === "after_call_finished") {
+        const lastFwAt = lead.custom_variables?.last_followup_webhook_at;
+        if (lastFwAt && Date.now() - new Date(lastFwAt).getTime() < 60 * 1000) {
+          return {
+            success: true,
+            skipped_duplicate: true,
+            message: "Follow-up webhook was already triggered for this lead within the last 60 seconds.",
+          };
+        }
+        if (targetWebhookUrl) {
+          const updatedVars = {
+            ...(lead.custom_variables || {}),
+            last_followup_webhook_at: new Date().toISOString(),
+          };
+          await supabase
+            .from("crm_leads")
+            .update({ custom_variables: updatedVars })
+            .eq("id", lead.id);
+          lead.custom_variables = updatedVars;
+        }
       }
 
       // 2. Retrieve All Messages for this contact
@@ -3089,96 +3142,6 @@ Be strictly factual, unambiguous, and concise (max 3-4 sentences).`,
           .eq("id", targetLead.id);
       }
 
-      // Background watcher: Ensure that if ElevenLabs webhook does not fire (e.g., unanswered/rejected call),
-      // we still reconcile the call status and trigger the Follow-up Agent once the call finishes.
-      const backgroundMonitor = async () => {
-        for (const waitMs of [45000, 55000]) {
-          await new Promise((r) => setTimeout(r, waitMs));
-          if (!callLog?.id) break;
-          const { data: latestLog } = await supabase
-            .from("call_logs")
-            .select("*")
-            .eq("id", callLog.id)
-            .maybeSingle();
-
-          if (!latestLog) break;
-          if (latestLog.analysis?.followup_webhook_triggered === true) break;
-
-          if (latestLog.status !== "in-progress") {
-            await executeFollowupAgentWebhook({
-              lead_id: latestLog.lead_id || undefined,
-              phone_number: latestLog.to_number || formattedPhone,
-              call_log_id: latestLog.id,
-              trigger_condition: "after_call_finished",
-              call_status: latestLog.status,
-              call_summary: latestLog.summary,
-              call_duration: latestLog.duration_seconds || 0,
-            });
-            break;
-          }
-
-          if (conversationId && elSettings?.api_key) {
-            try {
-              const convRes = await fetch(`https://api.elevenlabs.io/v1/convai/conversations/${conversationId}`, {
-                headers: { "xi-api-key": elSettings.api_key },
-              });
-              if (convRes.ok) {
-                const convData = await convRes.json();
-                const cStatus = String(convData.status || "").toLowerCase();
-                if (cStatus === "done" || cStatus === "failed" || cStatus === "error") {
-                  const metadata = convData.metadata || {};
-                  const analysis = convData.analysis || {};
-                  const rawT = Array.isArray(convData.transcript) ? convData.transcript : [];
-                  const hasUserSpeech = rawT.some((t: any) => t.role === "user" && t.message && String(t.message).trim().length > 0);
-                  const durationSecs = metadata.call_duration_secs || 0;
-                  const isFailed = cStatus === "failed" || cStatus === "error" || analysis.call_successful === "failure" || (durationSecs === 0 && !hasUserSpeech);
-                  const finalStatus = isFailed ? "failed" : "completed";
-                  const summary = analysis.transcript_summary || analysis.call_summary || analysis.call_summary_title || (isFailed ? "Call failed or went unanswered." : "Call completed");
-
-                  await supabase
-                    .from("call_logs")
-                    .update({
-                      status: finalStatus,
-                      duration_seconds: durationSecs,
-                      summary: summary,
-                      call_ended_at: new Date().toISOString(),
-                    })
-                    .eq("id", latestLog.id);
-
-                  if (latestLog.lead_id) {
-                    await supabase
-                      .from("crm_leads")
-                      .update({
-                        call_status: finalStatus,
-                        updated_at: new Date().toISOString(),
-                      })
-                      .eq("id", latestLog.lead_id)
-                      .eq("call_status", "calling");
-                  }
-
-                  await executeFollowupAgentWebhook({
-                    lead_id: latestLog.lead_id || undefined,
-                    phone_number: latestLog.to_number || formattedPhone,
-                    call_log_id: latestLog.id,
-                    trigger_condition: "after_call_finished",
-                    call_status: finalStatus,
-                    call_summary: summary,
-                    call_duration: durationSecs,
-                  });
-                  break;
-                }
-              }
-            } catch (pollErr) {
-              console.warn("Background ElevenLabs poll warning:", pollErr);
-            }
-          }
-        }
-      };
-
-      if (typeof (globalThis as any).EdgeRuntime !== "undefined" && typeof (globalThis as any).EdgeRuntime.waitUntil === "function") {
-        (globalThis as any).EdgeRuntime.waitUntil(backgroundMonitor());
-      }
-
       return { 
         success: true, 
         conversation_id: conversationId,
@@ -3216,9 +3179,28 @@ Be strictly factual, unambiguous, and concise (max 3-4 sentences).`,
       });
     }
 
-    // Action 6B: Dispatch Due Scheduled Calls (preferred_call_time <= NOW) & Reconcile Finished/Stale Calls
+    // Action 6B: Dispatch Due Scheduled Calls (preferred_call_time <= NOW) & Reconcile Orphaned In-Progress Calls
     if (action === "dispatch_due_calls") {
       const force = body.force ?? false;
+
+      // Sync followup_webhook_url to automation_settings if passed from UI
+      if (
+        body.followup_webhook_url &&
+        typeof body.followup_webhook_url === "string" &&
+        body.followup_webhook_url.trim().startsWith("http") &&
+        !body.followup_webhook_url.includes("webhook.n8n.cloud/webhook/livmore-followup-ai-agent") &&
+        autoSettings?.id &&
+        autoSettings.followup_webhook_url !== body.followup_webhook_url.trim()
+      ) {
+        await supabase
+          .from("automation_settings")
+          .update({
+            followup_webhook_url: body.followup_webhook_url.trim(),
+            updated_at: new Date().toISOString(),
+          })
+          .eq("id", autoSettings.id);
+        autoSettings.followup_webhook_url = body.followup_webhook_url.trim();
+      }
 
       const { data: elSettings } = await supabase
         .from("elevenlabs_settings")
@@ -3226,15 +3208,14 @@ Be strictly factual, unambiguous, and concise (max 3-4 sentences).`,
         .limit(1)
         .maybeSingle();
 
-      // Step 1: Reconcile any in-progress calls older than 90 seconds (e.g. unanswered/rejected calls where ElevenLabs webhook didn't fire)
-      // and ensure Follow-up Agent Webhook is triggered for any completed/failed calls that haven't triggered it yet.
-      const staleCutoffIso = new Date(Date.now() - 90 * 1000).toISOString();
+      // Reconcile ONLY genuinely orphaned in-progress calls older than 10 minutes where ElevenLabs webhook never fired
+      const staleCutoffIso = new Date(Date.now() - 10 * 60 * 1000).toISOString();
       const { data: staleCalls } = await supabase
         .from("call_logs")
         .select("*")
         .eq("status", "in-progress")
         .lte("created_at", staleCutoffIso)
-        .limit(10);
+        .limit(5);
 
       for (const sLog of staleCalls || []) {
         let finalStatus = "failed";
@@ -3250,9 +3231,7 @@ Be strictly factual, unambiguous, and concise (max 3-4 sentences).`,
               const convData = await convRes.json();
               const cStatus = String(convData.status || "").toLowerCase();
               if (cStatus === "in-progress" || cStatus === "processing") {
-                // Only keep waiting if less than 5 minutes old
-                const ageMs = Date.now() - new Date(sLog.created_at).getTime();
-                if (ageMs < 5 * 60 * 1000) continue;
+                continue;
               }
               const metadata = convData.metadata || {};
               const analysis = convData.analysis || {};
@@ -3297,31 +3276,6 @@ Be strictly factual, unambiguous, and concise (max 3-4 sentences).`,
           call_summary: summary,
           call_duration: durationSecs,
         });
-      }
-
-      // Step 1B: Also check recent completed/failed calls (within last 2 hours) where followup_webhook_triggered is not yet true
-      const recentWindowIso = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
-      const { data: recentFinishedCalls } = await supabase
-        .from("call_logs")
-        .select("*")
-        .in("status", ["completed", "failed"])
-        .gte("created_at", recentWindowIso)
-        .order("created_at", { ascending: false })
-        .limit(3);
-
-      for (const rLog of recentFinishedCalls || []) {
-        if (rLog.analysis?.followup_webhook_triggered !== true) {
-          await executeFollowupAgentWebhook({
-            lead_id: rLog.lead_id || undefined,
-            phone_number: rLog.to_number || undefined,
-            call_log_id: rLog.id,
-            webhook_url: body.followup_webhook_url,
-            trigger_condition: "after_call_finished",
-            call_status: rLog.status,
-            call_summary: rLog.summary,
-            call_duration: rLog.duration_seconds || 0,
-          });
-        }
       }
 
       if (!elSettings?.is_auto_calling_enabled && !force) {
@@ -3703,23 +3657,6 @@ Be strictly factual, unambiguous, and concise (max 3-4 sentences).`,
           leadUpdates.custom_variables = { ...(curLead?.custom_variables || {}), ...extractedDataPoints };
         }
         await supabase.from("crm_leads").update(leadUpdates).eq("id", updatedLog.lead_id);
-      }
-
-      // Automatically trigger Follow-up Agent Webhook after call completion/failure (idempotent per call_log_id)
-      if (updatedLog?.id) {
-        try {
-          await executeFollowupAgentWebhook({
-            lead_id: updatedLog.lead_id || undefined,
-            phone_number: updatedLog.to_number || undefined,
-            call_log_id: updatedLog.id,
-            trigger_condition: "after_call_finished",
-            call_status: status,
-            call_summary: summary,
-            call_duration: durationSecs,
-          });
-        } catch (fErr) {
-          console.error("Follow-up webhook trigger error in sync_conversation:", fErr);
-        }
       }
 
       return new Response(JSON.stringify({ success: true, log: updatedLog, extracted: extractedDataPoints }), {

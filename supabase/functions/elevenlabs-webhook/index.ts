@@ -206,6 +206,21 @@ Deno.serve(async (req: Request) => {
           if (existingLog.analysis && typeof existingLog.analysis === "object") {
             existingCallAnalysis = existingLog.analysis;
           }
+          // If we already processed post_call_transcription for this conversationId, return 200 immediately (prevents ElevenLabs webhook retry duplicates)
+          if (
+            existingCallAnalysis.post_call_processed === true ||
+            existingCallAnalysis.followup_webhook_triggered === true
+          ) {
+            return new Response(
+              JSON.stringify({
+                success: true,
+                skipped_duplicate_webhook: true,
+                conversation_id: conversationId,
+                call_log_id: callLogId,
+              }),
+              { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+            );
+          }
         }
       }
 
@@ -320,6 +335,7 @@ Deno.serve(async (req: Request) => {
       const analysisToStore = {
         ...existingCallAnalysis,
         ...analysis,
+        post_call_processed: true,
         summary_title: summaryTitle,
         data_collection_results: dataCollection,
         extracted_variables: extractedDataPoints,
@@ -486,30 +502,32 @@ Deno.serve(async (req: Request) => {
         });
       }
 
-      // 11. Automatically trigger Follow-up Agent Webhook after EVERY call (whether completed or failed)
-      let followupWebhookResult: any = null;
+      // 14. Trigger Follow-up Agent Webhook ONCE in background so ElevenLabs gets 200 OK immediately (<500ms) without retrying!
       if (leadId || toNumber) {
-        try {
-          const fwRes = await fetch(`${supabaseUrl}/functions/v1/automation-api`, {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              "Authorization": `Bearer ${supabaseServiceKey}`,
-            },
-            body: JSON.stringify({
-              action: "trigger_followup_webhook",
-              lead_id: leadId || undefined,
-              phone_number: toNumber || undefined,
-              call_log_id: callLogId || undefined,
-              trigger_condition: "after_call_finished",
-              call_status: status,
-              call_summary: summary,
-              call_duration: durationSecs,
-            }),
-          });
-          followupWebhookResult = await fwRes.json().catch(() => ({ status: fwRes.status }));
-        } catch (fwErr) {
+        const dispatchTask = fetch(`${supabaseUrl}/functions/v1/automation-api`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Authorization": `Bearer ${supabaseServiceKey}`,
+          },
+          body: JSON.stringify({
+            action: "trigger_followup_webhook",
+            lead_id: leadId || undefined,
+            phone_number: toNumber || undefined,
+            call_log_id: callLogId || undefined,
+            trigger_condition: "after_call_finished",
+            call_status: status,
+            call_summary: summary,
+            call_duration: durationSecs,
+          }),
+        }).catch((fwErr) => {
           console.error("Failed to trigger Follow-up Agent Webhook after call:", fwErr);
+        });
+
+        if (typeof (globalThis as any).EdgeRuntime !== "undefined" && typeof (globalThis as any).EdgeRuntime.waitUntil === "function") {
+          (globalThis as any).EdgeRuntime.waitUntil(dispatchTask);
+        } else {
+          await dispatchTask;
         }
       }
 
@@ -521,7 +539,7 @@ Deno.serve(async (req: Request) => {
           status: status,
           recording_url: recordingUrl,
           extracted_data_points: extractedDataPoints,
-          followup_webhook: followupWebhookResult,
+          followup_webhook_dispatched: true,
         }), 
         {
           status: 200,
