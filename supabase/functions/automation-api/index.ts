@@ -905,8 +905,28 @@ Deno.serve(async (req: Request) => {
 
       // Resolve header media and parameters dynamically
       const finalHeaderType = (body.header_type || tplMapping?.header_type || "NONE").toUpperCase();
-      const finalMediaUrl = body.header_media_url || body.media_url || tplMapping?.header_media_url || null;
+      const rawMediaUrl = body.header_media_url || body.media_url || tplMapping?.header_media_url || null;
       const finalFilename = body.header_filename || body.filename || tplMapping?.header_filename || "Document.pdf";
+
+      // Validate public URL: MUST start with http:// or https:// (never Meta internal handles like "4::...")
+      let finalMediaUrl: string | null = null;
+      if (typeof rawMediaUrl === "string" && (rawMediaUrl.startsWith("http://") || rawMediaUrl.startsWith("https://"))) {
+        finalMediaUrl = rawMediaUrl.trim();
+      }
+
+      // If template requires a media header, but no valid public URL is found:
+      if ((finalHeaderType === "IMAGE" || finalHeaderType === "DOCUMENT" || finalHeaderType === "VIDEO") && !finalMediaUrl) {
+        return new Response(JSON.stringify({ 
+          success: false,
+          error: `Template '${template_name}' requires a ${finalHeaderType} media header. Please upload the media in the Media Library and map it to this template before sending.`,
+          template_name,
+          header_type: finalHeaderType,
+          media_required: true,
+        }), {
+          status: 400,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
 
       // 2. Resolve body variables & components
       let resolvedComponents: Array<Record<string, unknown>> = Array.isArray(components) && components.length > 0 ? [...components] : [];
@@ -1063,6 +1083,36 @@ Deno.serve(async (req: Request) => {
         }
       }
 
+      // Attach button parameters if provided (e.g. quick reply payload, dynamic url, coupon code)
+      if (Array.isArray(body.buttons) && body.buttons.length > 0) {
+        body.buttons.forEach((btn: any, idx: number) => {
+          const subType = (btn.type || btn.sub_type || "quick_reply").toLowerCase();
+          const btnIndex = String(btn.index ?? idx);
+          if (subType === "quick_reply") {
+            resolvedComponents.push({
+              type: "button",
+              sub_type: "quick_reply",
+              index: btnIndex,
+              parameters: [{ type: "payload", payload: btn.payload || btn.text || `BTN_${btnIndex}` }],
+            });
+          } else if (subType === "url") {
+            resolvedComponents.push({
+              type: "button",
+              sub_type: "url",
+              index: btnIndex,
+              parameters: [{ type: "text", text: btn.text || btn.url || "" }],
+            });
+          } else if (subType === "copy_code") {
+            resolvedComponents.push({
+              type: "button",
+              sub_type: "copy_code",
+              index: btnIndex,
+              parameters: [{ type: "coupon_code", coupon_code: btn.code || btn.coupon_code || "" }],
+            });
+          }
+        });
+      }
+
       const preferredLang = language_code || body.language || tplMapping?.language || "en";
       const candidateLangs = [preferredLang, "en", "en_IN", "en_US"];
       const uniqueLangs = Array.from(new Set(candidateLangs));
@@ -1096,6 +1146,7 @@ Deno.serve(async (req: Request) => {
       let metaRes: any = null;
       let metaData: any = null;
       let matchedLang = preferredLang;
+      let lastPayloadSent: Record<string, unknown> = {};
 
       for (const lang of uniqueLangs) {
         const payload: Record<string, unknown> = {
@@ -1112,6 +1163,9 @@ Deno.serve(async (req: Request) => {
         if (resolvedComponents.length > 0) {
           (payload.template as Record<string, unknown>).components = resolvedComponents;
         }
+
+        lastPayloadSent = payload;
+        console.log(`[send_template] Sending Meta Payload to ${cleanPhone} (Template: ${template_name}, Media: ${finalMediaUrl || 'NONE'}):`, JSON.stringify(payload));
 
         metaRes = await fetch(`https://graph.facebook.com/v21.0/${phoneNumberId}/messages`, {
           method: "POST",
@@ -1162,9 +1216,11 @@ Deno.serve(async (req: Request) => {
               template_name,
               language_code: preferredLang,
               components: resolvedComponents,
+              header_type: finalHeaderType,
               header_media_url: finalMediaUrl,
               header_filename: finalFilename,
-              variables: body.variables || null
+              variables: body.variables || null,
+              buttons: body.buttons || null,
             },
             status: "failed",
             error_message: fullErrMsg,
@@ -1185,6 +1241,11 @@ Deno.serve(async (req: Request) => {
           success: false, 
           error: fullErrMsg,
           message: failedMsg,
+          template_name,
+          header_type: finalHeaderType,
+          media_url: finalMediaUrl,
+          resolved_components: resolvedComponents,
+          meta_payload: lastPayloadSent,
           meta_details: metaData 
         }), {
           status: 400,
@@ -1216,9 +1277,11 @@ Deno.serve(async (req: Request) => {
             template_name,
             language_code: matchedLang,
             components: resolvedComponents,
+            header_type: finalHeaderType,
             header_media_url: finalMediaUrl,
             header_filename: finalFilename,
-            variables: body.variables || null
+            variables: body.variables || null,
+            buttons: body.buttons || null,
           },
           status: "sent",
           error_message: null,
@@ -1232,8 +1295,12 @@ Deno.serve(async (req: Request) => {
         meta: metaData, 
         template_name, 
         matched_language: matchedLang,
+        header_type: finalHeaderType,
+        media_url: finalMediaUrl,
+        header_filename: finalFilename,
         locked_media_attached: Boolean(finalMediaUrl),
-        resolved_components: resolvedComponents 
+        resolved_components: resolvedComponents,
+        meta_payload: lastPayloadSent,
       }), {
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       });

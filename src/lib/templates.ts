@@ -38,7 +38,14 @@ export const INITIAL_PRESET_TEMPLATES: StoredTemplate[] = [];
 
 const LOCAL_STORAGE_KEY = 'livmore_whatsapp_templates_v1';
 
-// Load stored templates from localStorage
+// Helper to ensure URLs are valid public HTTP/HTTPS links and not Meta internal handles (e.g. 4::...)
+export function isValidHttpUrl(url: string | null | undefined): boolean {
+  if (!url || typeof url !== 'string') return false;
+  const trimmed = url.trim();
+  return trimmed.startsWith('http://') || trimmed.startsWith('https://');
+}
+
+// Load stored templates from localStorage (sanitizing any legacy internal handles)
 export function getLocalTemplates(): StoredTemplate[] {
   try {
     const raw = localStorage.getItem(LOCAL_STORAGE_KEY);
@@ -47,7 +54,13 @@ export function getLocalTemplates(): StoredTemplate[] {
       return [];
     }
     const parsed: StoredTemplate[] = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
+    if (!Array.isArray(parsed)) return [];
+    
+    // Purge any raw Meta handles (like "4::...") that are not valid HTTPS links
+    return parsed.map(t => ({
+      ...t,
+      header_media_url: isValidHttpUrl(t.header_media_url) ? t.header_media_url : null,
+    }));
   } catch (e) {
     console.error('Failed to read local templates:', e);
     return [];
@@ -100,6 +113,10 @@ export function parseMetaTemplateToStored(mt: any): StoredTemplate {
   else if (mt.status === 'REJECTED') status = 'REJECTED';
   else if (mt.status === 'PAUSED') status = 'PAUSED';
 
+  // Meta Graph API sample header handle is NOT a public URL; ignore internal handles like "4::..."
+  const rawSampleHandle = headerComp?.example?.header_handle?.[0];
+  const validHeaderUrl = isValidHttpUrl(rawSampleHandle) ? rawSampleHandle : null;
+
   return {
     name: mt.name,
     category,
@@ -108,7 +125,7 @@ export function parseMetaTemplateToStored(mt: any): StoredTemplate {
     rejection_reason: mt.rejected_reason || mt.rejection_reason || null,
     header_type: headerType,
     header_text: headerComp?.text,
-    header_media_url: headerComp?.example?.header_handle?.[0] || null,
+    header_media_url: validHeaderUrl,
     body_text: bodyText,
     variables,
     footer_text: footerComp?.text,
@@ -207,9 +224,12 @@ export async function syncTemplatesWithMeta(): Promise<StoredTemplate[]> {
     for (const [name, parsed] of metaMap.entries()) {
       const existing = current.find(c => c.name === name);
       if (existing) {
+        const existingUrl = isValidHttpUrl(existing.header_media_url) ? existing.header_media_url : null;
+        const parsedUrl = isValidHttpUrl(parsed.header_media_url) ? parsed.header_media_url : null;
+
         merged.push({
           ...parsed,
-          header_media_url: existing.header_media_url || parsed.header_media_url,
+          header_media_url: existingUrl || parsedUrl || null,
           header_filename: existing.header_filename || parsed.header_filename,
         });
       } else {

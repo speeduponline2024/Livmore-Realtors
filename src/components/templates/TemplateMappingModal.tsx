@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { 
   X, 
   Check, 
@@ -7,6 +7,11 @@ import {
   Video, 
   FileText, 
   FolderArchive,
+  Upload,
+  Trash2,
+  AlertTriangle,
+  ExternalLink,
+  Loader2,
   Info,
   Eye,
   Sliders
@@ -14,7 +19,8 @@ import {
 import { 
   type StoredTemplate, 
   type TemplateMappingRecord,
-  saveTemplateMapping 
+  saveTemplateMapping,
+  isValidHttpUrl
 } from '@/lib/templates';
 import { getStoredUniversalKeys } from '@/constants/leadVariables';
 import { CustomSelect, type SelectOption } from '@/components/ui/CustomSelect';
@@ -45,6 +51,54 @@ export const TemplateMappingModal: React.FC<TemplateMappingModalProps> = ({
   const [fallbackValues, setFallbackValues] = useState<Record<string, string>>({});
   const [isMediaPickerOpen, setIsMediaPickerOpen] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+  const [isUploadingMedia, setIsUploadingMedia] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // Direct media file upload handler (stores directly in Supabase Storage media bucket)
+  const handleDirectMediaUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    setIsUploadingMedia(true);
+    try {
+      // Read file as Base64
+      const base64Data = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result as string);
+        reader.onerror = reject;
+        reader.readAsDataURL(file);
+      });
+
+      const res = await fetch(`${import.meta.env.VITE_SUPABASE_URL || 'https://doucnsvarxdttarrxafg.supabase.co'}/functions/v1/automation-api`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${import.meta.env.VITE_SUPABASE_ANON_KEY}`,
+        },
+        body: JSON.stringify({
+          action: 'upload_media',
+          file_base64: base64Data,
+          file_name: file.name,
+          file_type: file.type || 'application/octet-stream',
+        }),
+      });
+
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || `Failed to upload ${file.name}`);
+      }
+
+      setHeaderMediaUrl(data.url);
+      setHeaderFilename(data.name || file.name);
+      toastSuccess('Media Uploaded', `Uploaded "${file.name}" to Media Library and assigned to template.`);
+    } catch (err: unknown) {
+      console.error('Upload error in TemplateMappingModal:', err);
+      toastError('Upload Failed', err instanceof Error ? err.message : 'Unknown upload error');
+    } finally {
+      setIsUploadingMedia(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  };
 
   // Parse variable tokens from body text: {{1}}, {{2}}, etc.
   const detectedVariables = useMemo(() => {
@@ -86,9 +140,12 @@ export const TemplateMappingModal: React.FC<TemplateMappingModalProps> = ({
       if (!initialFb['1']) initialFb['1'] = 'Customer';
     }
 
+    const rawUrl = initialMapping?.header_media_url || template.header_media_url || '';
+    const cleanUrl = isValidHttpUrl(rawUrl) ? rawUrl : '';
+
     setVariableMappings(initialMap);
     setFallbackValues(initialFb);
-    setHeaderMediaUrl(initialMapping?.header_media_url || template.header_media_url || '');
+    setHeaderMediaUrl(cleanUrl);
     setHeaderFilename(initialMapping?.header_filename || template.header_filename || 'Brochure.pdf');
   }, [isOpen, template, initialMapping, detectedVariables]);
 
@@ -232,27 +289,148 @@ export const TemplateMappingModal: React.FC<TemplateMappingModalProps> = ({
 
           {/* Section 1: Header Media Locking (If template requires media) */}
           {template.header_type !== 'NONE' && (
-            <div className="space-y-3 p-4 rounded-xl bg-card/60 border border-border">
-              <div className="flex items-center justify-between">
+            <div className="space-y-4 p-4 rounded-xl bg-card/60 border border-border">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   {template.header_type === 'IMAGE' && <Image className="w-4 h-4 text-emerald-500" />}
                   {template.header_type === 'VIDEO' && <Video className="w-4 h-4 text-blue-500" />}
                   {template.header_type === 'DOCUMENT' && <FileText className="w-4 h-4 text-amber-500" />}
-                  <span className="font-bold text-foreground">Locked Header {template.header_type} Asset</span>
+                  <span className="font-bold text-foreground">Header {template.header_type} Asset</span>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setIsMediaPickerOpen(true)}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-border bg-card hover:bg-muted text-foreground text-xs font-semibold shadow-2xs transition-colors cursor-pointer"
-                >
-                  <FolderArchive className="w-3.5 h-3.5 text-primary" />
-                  <span>Choose from Media Library</span>
-                </button>
+
+                <div className="flex items-center gap-2">
+                  {/* Hidden native file input for direct upload */}
+                  <input
+                    type="file"
+                    ref={fileInputRef}
+                    onChange={handleDirectMediaUpload}
+                    accept={
+                      template.header_type === 'IMAGE' 
+                        ? 'image/*' 
+                        : template.header_type === 'VIDEO' 
+                          ? 'video/*' 
+                          : 'application/pdf,.pdf'
+                    }
+                    className="hidden"
+                  />
+
+                  <button
+                    type="button"
+                    disabled={isUploadingMedia}
+                    onClick={() => fileInputRef.current?.click()}
+                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-border bg-card hover:bg-muted text-foreground text-xs font-semibold shadow-2xs transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    {isUploadingMedia ? (
+                      <Loader2 className="w-3.5 h-3.5 text-primary animate-spin" />
+                    ) : (
+                      <Upload className="w-3.5 h-3.5 text-primary" />
+                    )}
+                    <span>{isUploadingMedia ? 'Uploading...' : 'Upload New'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setIsMediaPickerOpen(true)}
+                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-border bg-card hover:bg-muted text-foreground text-xs font-semibold shadow-2xs transition-colors cursor-pointer"
+                  >
+                    <FolderArchive className="w-3.5 h-3.5 text-primary" />
+                    <span>Choose from Library</span>
+                  </button>
+                </div>
               </div>
 
-              <div className="space-y-2">
+              {/* Media Status & Preview */}
+              {isValidHttpUrl(headerMediaUrl) ? (
+                <div className="p-3 rounded-xl bg-card border border-border flex flex-col sm:flex-row items-start sm:items-center gap-3">
+                  {template.header_type === 'IMAGE' && (
+                    <div className="relative w-24 h-20 rounded-lg overflow-hidden border border-border shrink-0 bg-muted/40">
+                      <img 
+                        src={headerMediaUrl} 
+                        alt="Template Header" 
+                        className="w-full h-full object-cover"
+                        onError={(e) => {
+                          (e.target as HTMLImageElement).src = '';
+                        }}
+                      />
+                    </div>
+                  )}
+
+                  {template.header_type === 'VIDEO' && (
+                    <div className="relative w-28 h-20 rounded-lg overflow-hidden border border-border shrink-0 bg-black flex items-center justify-center">
+                      <video 
+                        src={headerMediaUrl} 
+                        className="w-full h-full object-cover" 
+                        muted 
+                        preload="metadata"
+                      />
+                      <Video className="w-6 h-6 text-white/80 absolute pointer-events-none" />
+                    </div>
+                  )}
+
+                  {template.header_type === 'DOCUMENT' && (
+                    <div className="w-16 h-16 rounded-lg border border-rose-500/20 bg-rose-500/10 flex flex-col items-center justify-center shrink-0 text-rose-500">
+                      <FileText className="w-7 h-7" />
+                      <span className="text-[9px] font-bold uppercase mt-0.5">PDF</span>
+                    </div>
+                  )}
+
+                  <div className="flex-1 min-w-0 space-y-1">
+                    <div className="flex items-center gap-1.5">
+                      <span className="px-2 py-0.5 rounded-md bg-emerald-500/10 border border-emerald-500/20 text-emerald-600 dark:text-emerald-400 text-[10px] font-bold">
+                        ✓ Assigned Asset
+                      </span>
+                      {template.header_type === 'DOCUMENT' && (
+                        <span className="text-[11px] font-medium text-foreground truncate">
+                          {headerFilename || 'Document.pdf'}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[10px] font-mono text-muted-foreground truncate" title={headerMediaUrl}>
+                      {headerMediaUrl}
+                    </p>
+                    <div className="flex items-center gap-2 pt-0.5">
+                      <a 
+                        href={headerMediaUrl} 
+                        target="_blank" 
+                        rel="noreferrer" 
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-primary hover:underline"
+                      >
+                        <ExternalLink className="w-3 h-3" />
+                        <span>View Asset</span>
+                      </a>
+                      <span className="text-muted-foreground/40">•</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setHeaderMediaUrl('');
+                          setHeaderFilename('');
+                        }}
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-500 hover:text-rose-600 transition-colors cursor-pointer"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        <span>Unassign</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-start gap-2.5">
+                  <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
+                  <div className="space-y-1 text-xs">
+                    <p className="font-bold text-amber-700 dark:text-amber-400">
+                      Required Header Asset Missing
+                    </p>
+                    <p className="text-[11px] text-amber-800/80 dark:text-amber-300/80 leading-relaxed">
+                      Meta Cloud API requires a valid public HTTPS link to send this <strong>{template.header_type}</strong> template. Upload a new file or assign one from your Media Library to enable sending.
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              {/* Direct URL input fallback */}
+              <div className="space-y-1.5 pt-1">
                 <label className="text-[11px] font-semibold text-muted-foreground block">
-                  Public Media URL ({template.header_type})
+                  Media Direct Public URL ({template.header_type})
                 </label>
                 <input
                   type="url"
@@ -264,9 +442,9 @@ export const TemplateMappingModal: React.FC<TemplateMappingModalProps> = ({
               </div>
 
               {template.header_type === 'DOCUMENT' && (
-                <div className="space-y-2">
+                <div className="space-y-1.5">
                   <label className="text-[11px] font-semibold text-muted-foreground block">
-                    Document Filename (displayed in WhatsApp)
+                    Document Filename (displayed in WhatsApp message)
                   </label>
                   <input
                     type="text"

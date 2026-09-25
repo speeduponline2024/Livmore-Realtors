@@ -13,7 +13,8 @@ import {
   Image, 
   Video,
   ExternalLink,
-  Sliders
+  Sliders,
+  AlertTriangle
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { 
@@ -23,6 +24,7 @@ import {
   type StoredTemplate,
   type TemplateMappingRecord,
   fetchTemplateMappings,
+  isValidHttpUrl,
 } from '@/lib/templates';
 import { TemplateBuilderModal } from '@/components/templates/TemplateBuilderModal';
 import { TemplateMappingModal } from '@/components/templates/TemplateMappingModal';
@@ -436,27 +438,83 @@ export const TemplatesManagerView: React.FC<TemplatesManagerViewProps> = ({
                     </h3>
                   </div>
 
-                  {/* Locked Media Header Indicator */}
-                  {template.header_type !== 'NONE' && (
-                    <div className="flex items-center space-x-2 p-2 rounded-xl bg-muted/40 border border-border">
-                      <div className="w-8 h-8 rounded-lg bg-primary/10 text-primary flex items-center justify-center shrink-0">
-                        {template.header_type === 'IMAGE' && <Image className="w-4 h-4" />}
-                        {template.header_type === 'VIDEO' && <Video className="w-4 h-4" />}
-                        {template.header_type === 'DOCUMENT' && <FileText className="w-4 h-4" />}
-                        {template.header_type === 'TEXT' && <span className="font-bold text-xs font-mono">T</span>}
-                      </div>
+                  {/* Media Header Indicator */}
+                  {template.header_type !== 'NONE' && (() => {
+                    const isMediaHeader = ['IMAGE', 'VIDEO', 'DOCUMENT'].includes(template.header_type);
+                    const currentMapping = mappings[template.name];
+                    const assignedUrl = currentMapping?.header_media_url || template.header_media_url;
+                    const hasValidMedia = isValidHttpUrl(assignedUrl);
 
-                      <div className="min-w-0 flex-1">
-                        <span className="text-[10px] font-bold text-foreground flex items-center gap-1 uppercase tracking-wider font-mono">
-                          <Lock className="w-2.5 h-2.5 text-primary" />
-                          Locked Header ({template.header_type})
-                        </span>
-                        <p className="text-[11px] text-muted-foreground truncate font-mono">
-                          {template.header_filename || template.header_text || 'Media File Attached'}
-                        </p>
+                    if (isMediaHeader) {
+                      if (hasValidMedia) {
+                        return (
+                          <div className="flex items-center space-x-2.5 p-2 rounded-xl bg-emerald-500/5 border border-emerald-500/20">
+                            <div className="w-8 h-8 rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                              {template.header_type === 'IMAGE' && <Image className="w-4 h-4" />}
+                              {template.header_type === 'VIDEO' && <Video className="w-4 h-4" />}
+                              {template.header_type === 'DOCUMENT' && <FileText className="w-4 h-4" />}
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5">
+                                <span className="text-[10px] font-bold text-foreground uppercase tracking-wider font-mono">
+                                  {template.header_type} Header
+                                </span>
+                                <span className="px-1.5 py-0.2 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[10px] font-bold">
+                                  ✓ Media Mapped
+                                </span>
+                              </div>
+                              <p className="text-[11px] text-muted-foreground truncate font-mono">
+                                {currentMapping?.header_filename || template.header_filename || 'Asset Assigned'}
+                              </p>
+                            </div>
+                          </div>
+                        );
+                      }
+
+                      return (
+                        <div 
+                          onClick={() => setMappingModalTemplate(template)}
+                          className="flex items-center space-x-2.5 p-2 rounded-xl bg-amber-500/10 border border-amber-500/30 cursor-pointer hover:bg-amber-500/15 transition-colors group/media"
+                          title="Click to assign media asset from Media Library"
+                        >
+                          <div className="w-8 h-8 rounded-lg bg-amber-500/20 text-amber-500 flex items-center justify-center shrink-0 group-hover/media:scale-105 transition-transform">
+                            <AlertTriangle className="w-4 h-4" />
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-[10px] font-bold text-amber-600 dark:text-amber-400 uppercase tracking-wider font-mono">
+                                {template.header_type} Header
+                              </span>
+                              <span className="px-1.5 py-0.2 rounded bg-amber-500/20 text-amber-600 dark:text-amber-400 text-[10px] font-bold">
+                                ⚠️ Needs Media
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-amber-700/80 dark:text-amber-300/80 truncate font-sans">
+                              Required before send • Click to map asset
+                            </p>
+                          </div>
+                        </div>
+                      );
+                    }
+
+                    // TEXT Header
+                    return (
+                      <div className="flex items-center space-x-2 p-2 rounded-xl bg-muted/40 border border-border">
+                        <div className="w-8 h-8 rounded-lg bg-primary/10 text-primary flex items-center justify-center shrink-0">
+                          <span className="font-bold text-xs font-mono">T</span>
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <span className="text-[10px] font-bold text-foreground flex items-center gap-1 uppercase tracking-wider font-mono">
+                            <Lock className="w-2.5 h-2.5 text-primary" />
+                            Text Header
+                          </span>
+                          <p className="text-[11px] text-muted-foreground truncate font-mono">
+                            {template.header_text || 'Header Text'}
+                          </p>
+                        </div>
                       </div>
-                    </div>
-                  )}
+                    );
+                  })()}
 
                   {/* Rejection Alert if present */}
                   {isRejected && template.rejection_reason && (
