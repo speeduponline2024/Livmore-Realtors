@@ -40,6 +40,7 @@ import { getStageColorStyles } from '@/lib/stages';
 import {
   getFollowupSettings,
   saveFollowupSettings,
+  isPlaceholderFollowupUrl,
   computeFollowupCandidates,
   extractFollowupActionsFromLeads,
   saveFollowupAction,
@@ -154,7 +155,7 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
       if (autoSettingsRes.data) {
         const dbUrl = autoSettingsRes.data.followup_webhook_url;
         const localSettings = getFollowupSettings();
-        if (dbUrl && dbUrl.trim()) {
+        if (!isPlaceholderFollowupUrl(dbUrl)) {
           const merged: FollowupSettings = {
             webhook_url: dbUrl.trim(),
             is_enabled: autoSettingsRes.data.is_followup_enabled ?? localSettings.is_enabled ?? true,
@@ -163,7 +164,7 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
           };
           saveFollowupSettings(merged);
           setFollowupSettings(merged);
-        } else if (localSettings.webhook_url) {
+        } else if (!isPlaceholderFollowupUrl(localSettings.webhook_url)) {
           // Push localStorage URL up to Supabase so backend edge functions can use it for post-call triggers
           await supabase
             .from('automation_settings')
@@ -174,6 +175,13 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
               updated_at: new Date().toISOString(),
             })
             .eq('id', autoSettingsRes.data.id);
+        } else {
+          const cleaned: FollowupSettings = {
+            ...localSettings,
+            webhook_url: '',
+          };
+          saveFollowupSettings(cleaned);
+          setFollowupSettings(cleaned);
         }
       }
     } catch (err) {
@@ -459,6 +467,22 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
             updated_at: updated.updated_at,
           })
           .eq('id', existingAuto.id);
+      }
+
+      if (!isPlaceholderFollowupUrl(updated.webhook_url)) {
+        try {
+          await fetch(`${import.meta.env.VITE_SUPABASE_URL || 'https://doucnsvarxdttarrxafg.supabase.co'}/functions/v1/automation-api`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': `Bearer ${import.meta.env.VITE_SUPABASE_ANON_KEY}`,
+            },
+            body: JSON.stringify({
+              action: 'dispatch_due_calls',
+              followup_webhook_url: updated.webhook_url.trim(),
+            }),
+          });
+        } catch {}
       }
 
       toastSuccess('Follow-up settings saved & synced to cloud successfully!');
@@ -952,6 +976,27 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
 
       {/* Main Content Area */}
       <div className="flex-1 overflow-y-auto p-6 space-y-6">
+
+        {isPlaceholderFollowupUrl(followupSettings.webhook_url) && (
+          <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <AlertCircle className="w-5 h-5 text-amber-500 shrink-0 mt-0.5" />
+              <div>
+                <h3 className="text-xs font-bold text-foreground">Follow-up Agent Webhook URL Required</h3>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  Please enter and save your n8n Follow-up Agent Webhook URL in <strong>Settings &amp; Webhook API</strong> so post-call and 24-hour follow-up triggers can reach your agent.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setActiveTab('setup')}
+              className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold transition-all cursor-pointer shrink-0"
+            >
+              Configure Webhook URL
+            </button>
+          </div>
+        )}
 
         {/* ========================================================================= */}
         {/* TAB 1: FOLLOW-UP DASHBOARD & ACTIVITY */}

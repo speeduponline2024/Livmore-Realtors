@@ -1394,18 +1394,26 @@ Deno.serve(async (req: Request) => {
       const lead_id = params.lead_id;
       const call_log_id = params.call_log_id;
 
-      // Persist webhook_url into automation_settings.followup_webhook_url if passed from UI
-      if (params.webhook_url && params.webhook_url.trim().startsWith("http") && autoSettings?.id) {
-        if (autoSettings.followup_webhook_url !== params.webhook_url.trim()) {
+      const isPlaceholderUrl = (u?: string | null) =>
+        !u || !u.trim() || !u.trim().startsWith("http") || u.includes("webhook.n8n.cloud/webhook/livmore-followup-ai-agent");
+
+      // Persist webhook_url into automation_settings.followup_webhook_url if passed from UI and not placeholder
+      if (!isPlaceholderUrl(params.webhook_url) && autoSettings?.id) {
+        const cleanUrl = params.webhook_url!.trim();
+        if (autoSettings.followup_webhook_url !== cleanUrl) {
           await supabase
             .from("automation_settings")
-            .update({ followup_webhook_url: params.webhook_url.trim(), updated_at: new Date().toISOString() })
+            .update({ followup_webhook_url: cleanUrl, updated_at: new Date().toISOString() })
             .eq("id", autoSettings.id);
-          autoSettings.followup_webhook_url = params.webhook_url.trim();
+          autoSettings.followup_webhook_url = cleanUrl;
         }
       }
 
-      const targetWebhookUrl = params.webhook_url || autoSettings?.followup_webhook_url;
+      const targetWebhookUrl = !isPlaceholderUrl(params.webhook_url)
+        ? params.webhook_url!.trim()
+        : !isPlaceholderUrl(autoSettings?.followup_webhook_url)
+        ? autoSettings.followup_webhook_url.trim()
+        : null;
 
       // Idempotency guard per call_log_id: ensure follow-up agent is triggered at most ONCE per finished call
       let targetCallLog: any = null;
@@ -1473,20 +1481,6 @@ Deno.serve(async (req: Request) => {
 
       if (!contact && !lead && !cleanPhone) {
         return { error: "Contact or Lead or phone_number not found", status: 404 };
-      }
-
-      // Mark call_log as triggered immediately to prevent duplicate concurrent dispatches
-      if (call_log_id && targetCallLog) {
-        await supabase
-          .from("call_logs")
-          .update({
-            analysis: {
-              ...(targetCallLog.analysis || {}),
-              followup_webhook_triggered: true,
-              followup_webhook_triggered_at: new Date().toISOString(),
-            },
-          })
-          .eq("id", call_log_id);
       }
 
       // 2. Retrieve All Messages for this contact
@@ -1696,7 +1690,7 @@ Deno.serve(async (req: Request) => {
       // 6. Dispatch Webhook if URL is configured
       let webhookDispatched = false;
       let webhookStatus = 0;
-      let webhookError = null;
+      let webhookError: string | null = null;
 
       if (targetWebhookUrl) {
         try {
@@ -1708,11 +1702,40 @@ Deno.serve(async (req: Request) => {
             },
             body: JSON.stringify(followupPayload),
           });
-          webhookDispatched = true;
           webhookStatus = wRes.status;
+          if (wRes.ok) {
+            webhookDispatched = true;
+          } else {
+            const errTxt = await wRes.text().catch(() => "");
+            webhookError = `Webhook returned HTTP ${wRes.status}: ${errTxt.slice(0, 200)}`;
+          }
         } catch (wErr: any) {
-          webhookError = wErr.message;
+          webhookError = wErr.message || "Network error dispatching webhook";
         }
+      } else {
+        webhookError = "Follow-up Webhook URL is not configured in Follow-ups -> Setup";
+      }
+
+      if (call_log_id && targetCallLog) {
+        const { data: latestLogRow } = await supabase
+          .from("call_logs")
+          .select("analysis")
+          .eq("id", call_log_id)
+          .maybeSingle();
+
+        await supabase
+          .from("call_logs")
+          .update({
+            analysis: {
+              ...(latestLogRow?.analysis || targetCallLog.analysis || {}),
+              followup_webhook_triggered: webhookDispatched,
+              followup_webhook_triggered_at: webhookDispatched ? new Date().toISOString() : null,
+              followup_webhook_status: webhookStatus,
+              followup_webhook_error: webhookError,
+              followup_webhook_url_used: targetWebhookUrl,
+            },
+          })
+          .eq("id", call_log_id);
       }
 
       return {
@@ -3268,11 +3291,37 @@ Be strictly factual, unambiguous, and concise (max 3-4 sentences).`,
           lead_id: sLog.lead_id || undefined,
           phone_number: sLog.to_number || undefined,
           call_log_id: sLog.id,
+          webhook_url: body.followup_webhook_url,
           trigger_condition: "after_call_finished",
           call_status: finalStatus,
           call_summary: summary,
           call_duration: durationSecs,
         });
+      }
+
+      // Step 1B: Also check recent completed/failed calls (within last 2 hours) where followup_webhook_triggered is not yet true
+      const recentWindowIso = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
+      const { data: recentFinishedCalls } = await supabase
+        .from("call_logs")
+        .select("*")
+        .in("status", ["completed", "failed"])
+        .gte("created_at", recentWindowIso)
+        .order("created_at", { ascending: false })
+        .limit(3);
+
+      for (const rLog of recentFinishedCalls || []) {
+        if (rLog.analysis?.followup_webhook_triggered !== true) {
+          await executeFollowupAgentWebhook({
+            lead_id: rLog.lead_id || undefined,
+            phone_number: rLog.to_number || undefined,
+            call_log_id: rLog.id,
+            webhook_url: body.followup_webhook_url,
+            trigger_condition: "after_call_finished",
+            call_status: rLog.status,
+            call_summary: rLog.summary,
+            call_duration: rLog.duration_seconds || 0,
+          });
+        }
       }
 
       if (!elSettings?.is_auto_calling_enabled && !force) {

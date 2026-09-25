@@ -69,14 +69,52 @@ Deno.serve(async (req: Request) => {
       const analysis = data.analysis || {};
       const dynamicVars = data.conversation_initiation_client_data?.dynamic_variables || metadata.dynamic_variables || {};
 
-      // 2. Extract conversation_id
+      // 2. Extract conversation_id and eventType
+      const eventType = String(item.type || rawBody.type || "").trim();
       const conversationId = data.conversation_id || 
                              item.conversation_id || 
                              dynamicVars.system__conversation_id || 
                              metadata.phone_call?.call_id || 
                              data.id;
 
-      console.log(`Processing ElevenLabs Webhook for Conversation ID: ${conversationId}`);
+      console.log(`Processing ElevenLabs Webhook [type=${eventType || "transcription"}] for Conversation ID: ${conversationId}`);
+
+      // IMPORTANT: ElevenLabs sends 'post_call_audio' (containing only base64 full_audio and no transcript/duration)
+      // 1-2 seconds BEFORE 'post_call_transcription'. Handle 'post_call_audio' solely by saving the audio file,
+      // and NEVER treat it as a 0-second failed call or trigger the Follow-up Agent prematurely!
+      if (eventType === "post_call_audio" || (data.full_audio && !data.transcript && !data.analysis && !metadata.call_duration_secs)) {
+        let audioUrl: string | null = null;
+        if (conversationId && data.full_audio) {
+          try {
+            const binaryStr = atob(data.full_audio);
+            const bytes = new Uint8Array(binaryStr.length);
+            for (let i = 0; i < binaryStr.length; i++) {
+              bytes[i] = binaryStr.charCodeAt(i);
+            }
+            const fileName = `${conversationId}.mp3`;
+            await supabase.storage
+              .from("call-recordings")
+              .upload(fileName, bytes.buffer, { contentType: "audio/mpeg", upsert: true });
+            const { data: pub } = supabase.storage.from("call-recordings").getPublicUrl(fileName);
+            audioUrl = pub.publicUrl;
+            await supabase
+              .from("call_logs")
+              .update({ recording_url: audioUrl })
+              .eq("elevenlabs_conversation_id", conversationId);
+          } catch (audErr) {
+            console.warn("Error saving base64 post_call_audio:", audErr);
+          }
+        }
+        return new Response(
+          JSON.stringify({
+            success: true,
+            event: "post_call_audio_saved",
+            conversation_id: conversationId,
+            recording_url: audioUrl,
+          }),
+          { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
 
       // 3. Extract phone numbers
       let toNumber = metadata.phone_call?.external_number || 
@@ -106,6 +144,7 @@ Deno.serve(async (req: Request) => {
       // 5. Extract call duration and accurate status ('completed' vs 'failed')
       const durationSecs = metadata.call_duration_secs || data.call_duration_secs || 0;
       const isCallFailed =
+        eventType === "call_initiation_failure" ||
         data.status === "failed" ||
         data.status === "error" ||
         analysis.call_successful === "failure" ||
@@ -148,11 +187,12 @@ Deno.serve(async (req: Request) => {
       let callLogId: string | null = null;
       let leadId: string | null = null;
       let contactId: string | null = null;
+      let existingCallAnalysis: Record<string, any> = {};
 
       if (conversationId) {
         const { data: existingLog } = await supabase
           .from("call_logs")
-          .select("id, lead_id, contact_id")
+          .select("id, lead_id, contact_id, to_number, analysis")
           .eq("elevenlabs_conversation_id", conversationId)
           .maybeSingle();
 
@@ -160,6 +200,12 @@ Deno.serve(async (req: Request) => {
           callLogId = existingLog.id;
           leadId = existingLog.lead_id;
           contactId = existingLog.contact_id;
+          if (!toNumber && existingLog.to_number) {
+            toNumber = existingLog.to_number;
+          }
+          if (existingLog.analysis && typeof existingLog.analysis === "object") {
+            existingCallAnalysis = existingLog.analysis;
+          }
         }
       }
 
@@ -272,6 +318,7 @@ Deno.serve(async (req: Request) => {
 
       // 10. Prepare comprehensive analysis object for call_logs
       const analysisToStore = {
+        ...existingCallAnalysis,
         ...analysis,
         summary_title: summaryTitle,
         data_collection_results: dataCollection,

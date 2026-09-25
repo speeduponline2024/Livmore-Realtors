@@ -44,8 +44,14 @@ export interface FollowupSettings {
 const SETTINGS_STORAGE_KEY = 'livmore_followup_settings_v2';
 const LOGS_STORAGE_KEY = 'livmore_followup_logs_v2';
 
+export function isPlaceholderFollowupUrl(url?: string | null): boolean {
+  if (!url || !url.trim() || !url.trim().startsWith('http')) return true;
+  if (url.includes('webhook.n8n.cloud/webhook/livmore-followup-ai-agent')) return true;
+  return false;
+}
+
 export const INITIAL_FOLLOWUP_SETTINGS: FollowupSettings = {
-  webhook_url: 'https://webhook.n8n.cloud/webhook/livmore-followup-ai-agent',
+  webhook_url: '',
   is_enabled: true,
   inactivity_hours: 24,
   updated_at: new Date().toISOString(),
@@ -59,7 +65,11 @@ export function getFollowupSettings(): FollowupSettings {
       localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(INITIAL_FOLLOWUP_SETTINGS));
       return INITIAL_FOLLOWUP_SETTINGS;
     }
-    return JSON.parse(raw);
+    const parsed = JSON.parse(raw);
+    if (isPlaceholderFollowupUrl(parsed.webhook_url)) {
+      parsed.webhook_url = '';
+    }
+    return parsed;
   } catch (e) {
     console.error('Failed to load followup settings:', e);
     return INITIAL_FOLLOWUP_SETTINGS;

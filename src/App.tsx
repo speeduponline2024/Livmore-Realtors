@@ -73,31 +73,42 @@ export function App() {
       if (autoRes.data) {
         setAutomationSettings(autoRes.data);
         try {
+          const isPlaceholder = (u?: string | null) =>
+            !u || !u.trim() || !u.trim().startsWith('http') || u.includes('webhook.n8n.cloud/webhook/livmore-followup-ai-agent');
           const rawLocal = localStorage.getItem('livmore_followup_settings_v2');
-          if (rawLocal) {
-            const parsedLocal = JSON.parse(rawLocal);
-            if (parsedLocal?.webhook_url && !autoRes.data.followup_webhook_url) {
-              supabase
-                .from('automation_settings')
-                .update({
-                  followup_webhook_url: parsedLocal.webhook_url,
-                  is_followup_enabled: parsedLocal.is_enabled ?? true,
-                  followup_inactivity_hours: parsedLocal.inactivity_hours ?? 24,
-                  updated_at: new Date().toISOString(),
-                })
-                .eq('id', autoRes.data.id)
-                .then(() => {});
-            } else if (autoRes.data.followup_webhook_url && parsedLocal?.webhook_url !== autoRes.data.followup_webhook_url) {
-              localStorage.setItem(
-                'livmore_followup_settings_v2',
-                JSON.stringify({
-                  ...parsedLocal,
-                  webhook_url: autoRes.data.followup_webhook_url,
-                  is_enabled: autoRes.data.is_followup_enabled ?? parsedLocal.is_enabled ?? true,
-                  inactivity_hours: autoRes.data.followup_inactivity_hours ?? parsedLocal.inactivity_hours ?? 24,
-                })
-              );
-            }
+          const parsedLocal = rawLocal ? JSON.parse(rawLocal) : null;
+          const localUrl = parsedLocal?.webhook_url;
+          const dbUrl = autoRes.data.followup_webhook_url;
+
+          if (!isPlaceholder(localUrl) && isPlaceholder(dbUrl)) {
+            supabase
+              .from('automation_settings')
+              .update({
+                followup_webhook_url: localUrl.trim(),
+                is_followup_enabled: parsedLocal.is_enabled ?? true,
+                followup_inactivity_hours: parsedLocal.inactivity_hours ?? 24,
+                updated_at: new Date().toISOString(),
+              })
+              .eq('id', autoRes.data.id)
+              .then(() => {});
+          } else if (!isPlaceholder(dbUrl) && localUrl !== dbUrl) {
+            localStorage.setItem(
+              'livmore_followup_settings_v2',
+              JSON.stringify({
+                ...(parsedLocal || {}),
+                webhook_url: dbUrl.trim(),
+                is_enabled: autoRes.data.is_followup_enabled ?? parsedLocal?.is_enabled ?? true,
+                inactivity_hours: autoRes.data.followup_inactivity_hours ?? parsedLocal?.inactivity_hours ?? 24,
+              })
+            );
+          } else if (isPlaceholder(localUrl) && parsedLocal?.webhook_url) {
+            localStorage.setItem(
+              'livmore_followup_settings_v2',
+              JSON.stringify({
+                ...parsedLocal,
+                webhook_url: '',
+              })
+            );
           }
         } catch {
           // ignore sync errors
@@ -142,21 +153,37 @@ export function App() {
       })
       .subscribe();
 
-    // Periodic check to auto-dispatch due scheduled calls (every 45s)
-    const callDispatcherInterval = setInterval(async () => {
+    const runCallAndFollowupDispatcher = async () => {
       try {
+        let localWebhookUrl = '';
+        try {
+          const raw = localStorage.getItem('livmore_followup_settings_v2');
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            if (parsed?.webhook_url && !parsed.webhook_url.includes('webhook.n8n.cloud/webhook/livmore-followup-ai-agent')) {
+              localWebhookUrl = parsed.webhook_url.trim();
+            }
+          }
+        } catch {}
+
         await fetch(`${import.meta.env.VITE_SUPABASE_URL || 'https://doucnsvarxdttarrxafg.supabase.co'}/functions/v1/automation-api`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
             'Authorization': `Bearer ${import.meta.env.VITE_SUPABASE_ANON_KEY}`,
           },
-          body: JSON.stringify({ action: 'dispatch_due_calls' }),
+          body: JSON.stringify({
+            action: 'dispatch_due_calls',
+            followup_webhook_url: localWebhookUrl || undefined,
+          }),
         });
       } catch {
         // silent background check
       }
-    }, 45000);
+    };
+
+    runCallAndFollowupDispatcher();
+    const callDispatcherInterval = setInterval(runCallAndFollowupDispatcher, 30000);
 
     return () => {
       supabase.removeChannel(sub);
