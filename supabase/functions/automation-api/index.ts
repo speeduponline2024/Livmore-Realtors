@@ -320,7 +320,42 @@ Deno.serve(async (req: Request) => {
       body = {};
     }
 
-    const action = body.action || headerAction || (headerPhone || headerLeadId ? "update_lead" : undefined);
+    const rawAction = String(body.action || headerAction || queryAction || "").trim();
+    const normalizedAction = rawAction.toLowerCase().replace(/[\s\-_]+/g, "_");
+
+    let action = rawAction;
+    if (
+      normalizedAction === "process_followup_action" ||
+      normalizedAction === "process_follow_up_action" ||
+      normalizedAction === "handle_followup_action" ||
+      normalizedAction === "execute_followup_action" ||
+      normalizedAction.includes("followup_action") ||
+      normalizedAction.includes("follow_up_action") ||
+      normalizedAction === "followup" ||
+      normalizedAction === "follow_up" ||
+      Boolean(body.follow_up_type) ||
+      Boolean(body.followup_type)
+    ) {
+      action = "process_followup_action";
+    } else if (
+      normalizedAction === "trigger_followup_webhook" ||
+      normalizedAction === "trigger_follow_up_webhook" ||
+      normalizedAction === "dispatch_followup"
+    ) {
+      action = "trigger_followup_webhook";
+    } else if (
+      normalizedAction === "test_inbound" ||
+      normalizedAction === "ping_inbound"
+    ) {
+      action = "test_inbound";
+    } else if (
+      normalizedAction === "get_call_history" ||
+      normalizedAction === "get_calls"
+    ) {
+      action = "get_call_history";
+    } else if (!action && (headerPhone || headerLeadId)) {
+      action = "update_lead";
+    }
 
     // Action: Test Inbound API Authentication
     if (action === "test_inbound" || action === "ping_inbound") {
@@ -988,21 +1023,17 @@ Deno.serve(async (req: Request) => {
 
     // Action 4B: Trigger Smart Follow-up Webhook to n8n AI Agent
     if (action === "trigger_followup_webhook" || action === "dispatch_followup") {
-      const phone_number = body.phone_number || headerPhone;
-      const lead_id = body.lead_id || headerLeadId;
+      const phone_number = body.phone_number || body.phone || body.mobile || body.mobile_number || headerPhone;
       const targetWebhookUrl = body.webhook_url || autoSettings?.outbound_webhook_url;
-      const anchor_type = body.anchor_type || "preferred_call_time";
-      const step_number = body.step_number || 1;
-      const elapsed_text = body.elapsed_text || "1 Day";
 
-      if (!phone_number && !lead_id) {
-        return new Response(JSON.stringify({ error: "Missing phone_number or lead_id" }), {
+      if (!phone_number) {
+        return new Response(JSON.stringify({ error: "Missing phone_number. Phone number is required as the unique identifier per lead." }), {
           status: 400,
           headers: { ...corsHeaders, "Content-Type": "application/json" },
         });
       }
 
-      const cleanPhone = phone_number ? String(phone_number).replace(/\D/g, "") : "";
+      const cleanPhone = String(phone_number).replace(/\D/g, "");
       const last10 = cleanPhone.slice(-10);
 
       // 1. Resolve Contact
@@ -1054,14 +1085,16 @@ Deno.serve(async (req: Request) => {
         messages = mData || [];
       }
 
-      // Format all_conversation string
-      const allConversation = messages.length > 0
+      // Format conversation_history as a SINGLE STRING with timestamps
+      // Customer: "Customer", Sent by us (human/AI): "Business", Templates: "Business (Template: <name>)"
+      const conversationHistory = messages.length > 0
         ? messages.map((m: any) => {
             let timeStr = m.created_at;
             try {
               timeStr = new Date(m.created_at).toLocaleString("en-IN", {
                 month: "short",
                 day: "numeric",
+                year: "numeric",
                 hour: "2-digit",
                 minute: "2-digit",
                 hour12: true,
@@ -1069,11 +1102,16 @@ Deno.serve(async (req: Request) => {
             } catch {
               // fallback
             }
-            const role = m.direction === "inbound"
-              ? "Customer"
-              : m.message_type === "template"
-              ? `Template (${m.template_name || "Approved"})`
-              : "AI Agent / Team";
+
+            let role = "Customer";
+            if (m.direction === "outbound" || m.sender_type === "agent" || m.sender_type === "system") {
+              if (m.message_type === "template") {
+                role = `Business (Template: ${m.template_name || "WhatsApp Template"})`;
+              } else {
+                role = "Business";
+              }
+            }
+
             const content = m.body || (m.media_url ? `[Attachment: ${m.media_type || "Media"}]` : "");
             return `[${timeStr}] ${role}: ${content}`;
           }).join("\n")
@@ -1097,7 +1135,7 @@ Deno.serve(async (req: Request) => {
       const { data: cLogs } = await callQuery;
       calls = cLogs || [];
 
-      // Format call_history string (summary only, no audio files)
+      // Format call_history as a SINGLE STRING (Call 1, Call 2 with date/time and summary)
       const callHistory = calls.length > 0
         ? calls.map((c: any, idx: number) => {
             let dateStr = c.created_at;
@@ -1110,9 +1148,7 @@ Deno.serve(async (req: Request) => {
                 minute: "2-digit",
                 hour12: true,
               });
-            } catch {
-              // fallback
-            }
+            } catch {}
             const duration = c.duration_seconds != null ? `${c.duration_seconds}s` : "0s";
             const status = c.status || "completed";
             const summaryText = c.summary?.trim() || "Call completed with no summary available.";
@@ -1120,36 +1156,90 @@ Deno.serve(async (req: Request) => {
           }).join("\n\n")
         : "No call history recorded yet.";
 
-      // 5. Construct Follow-up Trigger Payload
+      // 5. Retrieve & Format Previous Follow-up Information as a SINGLE STRING
+      let previousFollowupsStr = "No previous follow-up recorded yet.";
+      let followupEntries: any[] = [];
+
+      if (Array.isArray(lead?.custom_variables?.followup_history) && lead.custom_variables.followup_history.length > 0) {
+        followupEntries = lead.custom_variables.followup_history;
+      } else if (lead?.id) {
+        const { data: fNotes } = await supabase
+          .from("crm_notes")
+          .select("*")
+          .eq("lead_id", lead.id)
+          .ilike("content", "%[Follow-up Action%")
+          .order("created_at", { ascending: true });
+        if (fNotes && fNotes.length > 0) {
+          followupEntries = fNotes.map((n: any, i: number) => ({
+            round: i + 1,
+            timestamp: n.created_at,
+            note: n.content,
+          }));
+        }
+      }
+
+      if (followupEntries.length > 0) {
+        previousFollowupsStr = followupEntries.map((f: any, idx: number) => {
+          let dateStr = f.timestamp || new Date().toISOString();
+          try {
+            dateStr = new Date(dateStr).toLocaleString("en-IN", {
+              month: "short",
+              day: "numeric",
+              year: "numeric",
+              hour: "2-digit",
+              minute: "2-digit",
+              hour12: true,
+            });
+          } catch {}
+
+          if (f.note) {
+            return `Follow-up ${idx + 1} (${dateStr}):\n${f.note}`;
+          }
+
+          const actionType = f.follow_up_type || "template";
+          let details = "";
+          if (actionType === "template") details = `Template Sent: ${f.template_name || "N/A"}`;
+          else if (actionType === "call") details = `Scheduled Call: ${f.call_time || "N/A"}${f.call_agenda ? ` | Agenda: ${f.call_agenda}` : ""}`;
+          else if (actionType === "none") details = `Status: Moved to Dormant`;
+
+          return `Follow-up ${idx + 1} (${dateStr}): Action: ${actionType} | ${details}\nReason: ${f.reason || "N/A"}\nInternal Note: ${f.internal_note || "N/A"}`;
+        }).join("\n\n");
+      }
+
+      // Calculate last_activity_at
+      const lastMsgDate = messages.length > 0 ? messages[messages.length - 1].created_at : contact?.last_message_at;
+      const lastCallDate = calls.length > 0 ? calls[calls.length - 1].created_at : null;
+      let lastActivityAt = lastMsgDate || contact?.created_at || new Date().toISOString();
+      if (lastCallDate && new Date(lastCallDate).getTime() > new Date(lastActivityAt).getTime()) {
+        lastActivityAt = lastCallDate;
+      }
+
+      // 6. Construct Outbound Webhook Payload with SINGLE STRING formats (No lead_id, No anchor_type)
       const followupPayload = {
         event: "followup_trigger_due",
         timestamp: new Date().toISOString(),
+        phone_number: contact?.phone_number || cleanPhone,
         trigger: {
-          anchor_type: anchor_type,
-          step_number: step_number,
-          elapsed_text: elapsed_text,
-          description: `Follow-up triggered based on ${anchor_type} (${elapsed_text})`,
+          condition: "24h_inactivity",
+          description: "Follow-up triggered: 24 hours of inactivity across all communication",
         },
         contact: {
-          id: contact?.id || null,
           name: contact?.name || lead?.title || "Customer",
           phone_number: contact?.phone_number || cleanPhone,
         },
         lead: {
-          id: lead?.id || null,
-          title: lead?.title || contact?.name || "New Lead",
           stage: lead?.stage?.name || "Lead",
           budget: lead?.budget || null,
           configuration: lead?.configuration || null,
-          preferred_call_time: lead?.preferred_call_time || null,
+          preferred_call_time: lead?.preferred_call_time || lead?.custom_variables?.call_preferred_time || null,
           custom_variables: lead?.custom_variables || {},
         },
-        all_conversation: allConversation,
+        conversation_history: conversationHistory,
         call_history: callHistory,
-        has_calls: calls.length > 0,
+        previous_followups: previousFollowupsStr,
       };
 
-      // 6. Dispatch Webhook if URL provided
+      // 7. Dispatch Webhook if URL provided
       let webhookDispatched = false;
       let webhookStatus = 0;
       let webhookError = null;
@@ -1160,7 +1250,7 @@ Deno.serve(async (req: Request) => {
             method: "POST",
             headers: {
               "Content-Type": "application/json",
-              "User-Agent": "Fraxxo-Followup-Engine/1.0",
+              "User-Agent": "Livmore-Followup-Engine/2.0",
             },
             body: JSON.stringify(followupPayload),
           });
@@ -1177,6 +1267,301 @@ Deno.serve(async (req: Request) => {
         webhook_status: webhookStatus,
         webhook_error: webhookError,
         payload: followupPayload,
+      }), {
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
+    // Action 4C: Process Inbound Follow-up Agent Action (template / call / none)
+    if (
+      action === "process_followup_action" ||
+      action === "handle_followup_action" ||
+      action === "execute_followup_action" ||
+      Boolean(body.follow_up_type) ||
+      Boolean(body.followup_type)
+    ) {
+      const phone_number = body.phone_number || body.phone || body.mobile || body.mobile_number || body.to || headerPhone;
+      const rawType = String(body.follow_up_type || body.followup_type || body.type || body.action_type || "template").toLowerCase();
+      let follow_up_type: "template" | "call" | "none" = "template";
+      if (rawType.includes("call") || rawType.includes("phone")) {
+        follow_up_type = "call";
+      } else if (rawType.includes("none") || rawType.includes("dormant") || rawType.includes("stop") || rawType.includes("close")) {
+        follow_up_type = "none";
+      } else {
+        follow_up_type = "template";
+      }
+
+      const template_name = body.template_name || body.template || body.templateName;
+      const call_time = body.call_time || body.call_datetime || body.scheduled_time || body.preferred_call_time || body.time;
+      const call_agenda = body.call_agenda || body.agenda || body.call_reason || body.topic || "";
+      const reason = body.reason || body.follow_up_reason || body.notes || "";
+      const internal_note = body.internal_note || body.note || body.agent_note || "";
+
+      if (!phone_number) {
+        return new Response(JSON.stringify({ error: "Missing phone_number. Phone number is required as the unique identifier per lead." }), {
+          status: 400,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      const cleanPhone = String(phone_number).replace(/\D/g, "");
+      const last10 = cleanPhone.slice(-10);
+
+      // 1. Resolve Contact
+      let contact: any = null;
+      if (cleanPhone) {
+        const { data: cData } = await supabase
+          .from("contacts")
+          .select("*")
+          .or(`phone_number.eq.${cleanPhone},phone_number.ilike.%${last10}%`)
+          .maybeSingle();
+        contact = cData;
+      }
+
+      // 2. Resolve Lead
+      let lead: any = null;
+      if (contact) {
+        const { data: lData } = await supabase
+          .from("crm_leads")
+          .select("*, stage:crm_stages(*)")
+          .eq("contact_id", contact.id)
+          .maybeSingle();
+        lead = lData;
+      } else if (body.lead_id) {
+        const { data: lData } = await supabase
+          .from("crm_leads")
+          .select("*, contact:contacts(*), stage:crm_stages(*)")
+          .eq("id", body.lead_id)
+          .maybeSingle();
+        lead = lData;
+        if (!contact && lead?.contact) contact = lead.contact;
+      }
+
+      if (!contact && cleanPhone) {
+        const { data: newC } = await supabase
+          .from("contacts")
+          .insert({ phone_number: cleanPhone, last_message_at: new Date().toISOString() })
+          .select()
+          .single();
+        contact = newC;
+      }
+
+      if (contact && !lead) {
+        const { data: defaultStage } = await supabase
+          .from("crm_stages")
+          .select("id")
+          .order("position", { ascending: true })
+          .limit(1)
+          .maybeSingle();
+
+        const { data: newLead } = await supabase
+          .from("crm_leads")
+          .insert({
+            contact_id: contact.id,
+            stage_id: defaultStage?.id || null,
+            title: `Lead - ${cleanPhone}`,
+            priority: "medium",
+            custom_variables: {},
+          })
+          .select("*, stage:crm_stages(*)")
+          .single();
+        lead = newLead;
+      }
+
+      const executionResult: Record<string, any> = { follow_up_type };
+
+      // EXECUTE ACTION 1: TEMPLATE
+      if (follow_up_type === "template") {
+        if (!template_name) {
+          return new Response(JSON.stringify({ error: "template_name is required when follow_up_type is 'template'" }), {
+            status: 400,
+            headers: { ...corsHeaders, "Content-Type": "application/json" },
+          });
+        }
+
+        const { data: metaSettings } = await supabase.from("meta_settings").select("*").limit(1).maybeSingle();
+        const phoneNumberId = metaSettings?.phone_number_id;
+        const accessToken = metaSettings?.access_token;
+
+        if (phoneNumberId && accessToken && contact?.phone_number) {
+          try {
+            const tPayload = {
+              messaging_product: "whatsapp",
+              recipient_type: "individual",
+              to: String(contact.phone_number).replace(/\D/g, ""),
+              type: "template",
+              template: {
+                name: template_name,
+                language: { code: body.language_code || "en" },
+              },
+            };
+
+            const metaRes = await fetch(`https://graph.facebook.com/v21.0/${phoneNumberId}/messages`, {
+              method: "POST",
+              headers: {
+                Authorization: `Bearer ${accessToken}`,
+                "Content-Type": "application/json",
+              },
+              body: JSON.stringify(tPayload),
+            });
+            const metaData = await metaRes.json();
+            executionResult.meta_response = metaData;
+
+            // Update contact last_message_at -> Resets the rolling 24-hr inactivity clock!
+            await supabase
+              .from("contacts")
+              .update({ last_message_at: new Date().toISOString() })
+              .eq("id", contact.id);
+
+            // Record message in conversations & messages table
+            let convId = null;
+            const { data: existingConv } = await supabase
+              .from("conversations")
+              .select("id")
+              .eq("contact_id", contact.id)
+              .maybeSingle();
+
+            if (existingConv) {
+              convId = existingConv.id;
+              await supabase
+                .from("conversations")
+                .update({ last_message_text: `[Template: ${template_name}]`, updated_at: new Date().toISOString() })
+                .eq("id", convId);
+            } else {
+              const { data: newConv } = await supabase
+                .from("conversations")
+                .insert({ contact_id: contact.id, last_message_text: `[Template: ${template_name}]`, status: "open" })
+                .select("id")
+                .single();
+              convId = newConv?.id;
+            }
+
+            if (convId) {
+              await supabase.from("messages").insert({
+                conversation_id: convId,
+                contact_id: contact.id,
+                direction: "outbound",
+                message_type: "template",
+                template_name: template_name,
+                body: `[Template: ${template_name}]`,
+                status: "sent",
+                sender_type: "system",
+                whatsapp_message_id: metaData.messages?.[0]?.id || null,
+              });
+            }
+          } catch (mErr: any) {
+            executionResult.meta_error = mErr.message;
+          }
+        }
+      }
+
+      // EXECUTE ACTION 2: CALL (SCHEDULE AI CALL)
+      if (follow_up_type === "call") {
+        const scheduledTime = call_time || new Date().toISOString();
+        const currentCustomVars = lead?.custom_variables || {};
+
+        if (lead?.id) {
+          await supabase
+            .from("crm_leads")
+            .update({
+              preferred_call_time: scheduledTime,
+              call_status: "pending",
+              custom_variables: {
+                ...currentCustomVars,
+                call_preferred_time: scheduledTime,
+                preferred_call_time: scheduledTime,
+                call_agenda: call_agenda || "",
+                call_reason: reason || "",
+              },
+              updated_at: new Date().toISOString(),
+            })
+            .eq("id", lead.id);
+
+          // Create CRM Task for tracking
+          await supabase.from("crm_tasks").insert({
+            lead_id: lead.id,
+            title: `AI Call: ${call_agenda || "Scheduled Follow-up Call"}`,
+            due_date: scheduledTime,
+            is_completed: false,
+          });
+          executionResult.call_scheduled_time = scheduledTime;
+        }
+      }
+
+      // EXECUTE ACTION 3: NONE (MOVE LEAD TO DORMANT)
+      if (follow_up_type === "none") {
+        if (lead?.id) {
+          const { data: stages } = await supabase.from("crm_stages").select("id, slug, name");
+          const dormantStage =
+            stages?.find((s: any) => s.slug === "dormant" || s.name.toLowerCase().includes("dormant")) ||
+            stages?.find((s: any) => s.slug === "lost");
+
+          if (dormantStage) {
+            await supabase
+              .from("crm_leads")
+              .update({ stage_id: dormantStage.id, updated_at: new Date().toISOString() })
+              .eq("id", lead.id);
+            executionResult.moved_to_stage = dormantStage.name;
+          }
+        }
+      }
+
+      // RECORD REASON & NOTE IN INTERNAL CRM NOTES AND LEAD HISTORY
+      if (lead?.id) {
+        const actionDetails =
+          follow_up_type === "template"
+            ? `Sent WhatsApp Template: ${template_name || "N/A"}`
+            : follow_up_type === "call"
+            ? `Scheduled AI Call at ${call_time || "N/A"}${call_agenda ? ` | Agenda: ${call_agenda}` : ""}`
+            : "No action required - Moved lead to Dormant";
+
+        const noteContent = `[Follow-up Action: ${follow_up_type.toUpperCase()}]\n${actionDetails}\nReason: ${reason || "N/A"}\nInternal Note: ${internal_note || "N/A"}`;
+
+        await supabase.from("crm_notes").insert({
+          lead_id: lead.id,
+          author_name: "AI Follow-up Agent",
+          content: noteContent,
+        });
+
+        // Append to custom_variables.followup_history for continuous memory
+        const existingHistory = Array.isArray(lead.custom_variables?.followup_history)
+          ? lead.custom_variables.followup_history
+          : [];
+
+        const newEntry = {
+          round: existingHistory.length + 1,
+          timestamp: new Date().toISOString(),
+          follow_up_type,
+          template_name: template_name || null,
+          call_time: call_time || null,
+          call_agenda: call_agenda || null,
+          reason: reason || null,
+          internal_note: internal_note || null,
+        };
+
+        const mergedVars = {
+          ...(lead.custom_variables || {}),
+          ...(follow_up_type === "call"
+            ? { call_preferred_time: call_time, preferred_call_time: call_time, call_agenda: call_agenda || "" }
+            : {}),
+          followup_history: [...existingHistory, newEntry],
+        };
+
+        await supabase
+          .from("crm_leads")
+          .update({
+            custom_variables: mergedVars,
+            updated_at: new Date().toISOString(),
+          })
+          .eq("id", lead.id);
+      }
+
+      return new Response(JSON.stringify({
+        success: true,
+        message: `Follow-up action '${follow_up_type}' processed successfully.`,
+        execution: executionResult,
+        lead_id: lead?.id || null,
+        contact_id: contact?.id || null,
       }), {
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
@@ -1634,10 +2019,12 @@ Be strictly factual, unambiguous, and concise (max 3-4 sentences).`,
       }
 
       // Step 4: Build Dynamic Variables Payload
+      const callAgenda = String(targetLead?.custom_variables?.call_agenda || "").trim();
       const dynamicVariables: Record<string, string> = {
         whatsapp_chat_summary: whatsapp_chat_summary,
         previous_call_summary: previous_call_summary,
         client_name: fullName,
+        call_agenda: callAgenda, // Always send call_agenda (populated string or "")
       };
 
       // Map selected CRM Lead Variables (with full_name, first_name, last_name, and safe fallback)
@@ -1779,14 +2166,20 @@ Be strictly factual, unambiguous, and concise (max 3-4 sentences).`,
         .select()
         .single();
 
-      // Update lead call status
+      // Update lead call status and clear single-use call_agenda so future calls send "" if no new agenda was set
       if (targetLead?.id) {
+        const leadUpdates: Record<string, any> = {
+          call_status: "calling",
+          updated_at: new Date().toISOString(),
+        };
+        if (targetLead.custom_variables?.call_agenda) {
+          const updatedCustomVars = { ...targetLead.custom_variables };
+          delete updatedCustomVars.call_agenda;
+          leadUpdates.custom_variables = updatedCustomVars;
+        }
         await supabase
           .from("crm_leads")
-          .update({
-            call_status: "calling",
-            updated_at: new Date().toISOString(),
-          })
+          .update(leadUpdates)
           .eq("id", targetLead.id);
       }
 

@@ -15,7 +15,8 @@ import {
   Bot,
   User,
   MapPin,
-  ExternalLink
+  ExternalLink,
+  Zap
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { cn, formatPhoneNumber } from '@/lib/utils';
@@ -26,6 +27,13 @@ import { CallDispatchModal } from '@/components/voice/CallDispatchModal';
 import { MediaPickerModal } from '@/components/media/MediaPickerModal';
 import { useToast } from '@/context/ToastContext';
 import { getStoredUniversalKeys, DEFAULT_UNIVERSAL_VARIABLES } from '@/constants/leadVariables';
+import { 
+  getFollowupSettings, 
+  formatUnifiedConversation, 
+  formatUnifiedCalls, 
+  formatUnifiedPreviousFollowups, 
+  saveFollowupAction 
+} from '@/lib/followups';
 import type { MediaItem } from '@/components/media/MediaLibraryView';
 import type { CrmLead, CrmStage, CrmTask, CrmNote, Message, Conversation, CallLog, Contact } from '@/types/database';
 
@@ -73,6 +81,7 @@ export const LeadProfileModal: React.FC<LeadProfileModalProps> = ({
 
   // ElevenLabs call state
   const [isTriggeringCall, setIsTriggeringCall] = useState(false);
+  const [isTriggeringFollowup, setIsTriggeringFollowup] = useState(false);
   const [selectedCallTranscriptLog, setSelectedCallTranscriptLog] = useState<CallLog | null>(null);
 
   // WhatsApp chat state
@@ -561,6 +570,128 @@ export const LeadProfileModal: React.FC<LeadProfileModalProps> = ({
     }
   };
 
+  // Dispatch Follow-up Webhook Action for this Lead
+  const handleTriggerManualFollowup = async () => {
+    const phone = currentLead.contact?.phone_number;
+    if (!phone || isTriggeringFollowup) return;
+    setIsTriggeringFollowup(true);
+    try {
+      const contactId = currentLead.contact_id || currentLead.contact?.id;
+      let msgs = leadMessages;
+      if (!msgs || msgs.length === 0) {
+        if (contactId) {
+          const { data: fetchedMsgs } = await supabase
+            .from('messages')
+            .select('*')
+            .eq('contact_id', contactId)
+            .order('created_at', { ascending: true })
+            .limit(100);
+          if (fetchedMsgs) msgs = fetchedMsgs;
+        }
+      }
+
+      // Fetch calls for lead/contact
+      const last10 = phone.slice(-10);
+      const { data: callLogs } = await supabase
+        .from('call_logs')
+        .select('*')
+        .or(`lead_id.eq.${currentLead.id}${contactId ? `,contact_id.eq.${contactId}` : ''},to_number.ilike.%${last10}%`)
+        .order('created_at', { ascending: true });
+
+      // Fetch notes for lead
+      const { data: notes } = await supabase
+        .from('crm_notes')
+        .select('*')
+        .eq('lead_id', currentLead.id)
+        .order('created_at', { ascending: true });
+
+      // Format conversation, call, and previous follow-ups as unified single strings
+      const conversationHistory = formatUnifiedConversation(msgs || []);
+      const callHistory = formatUnifiedCalls(callLogs || currentLead.call_logs || []);
+      const previousFollowups = formatUnifiedPreviousFollowups(
+        currentLead.custom_variables?.followup_history,
+        notes || currentLead.notes
+      );
+
+      const followupSettings = getFollowupSettings();
+
+      // Build clean outbound payload strictly matching user specifications (no lead_id, no anchor_type)
+      const followupPayload = {
+        event: 'followup_trigger_due',
+        timestamp: new Date().toISOString(),
+        phone_number: phone,
+        trigger: {
+          condition: '24h_inactivity',
+          description: 'Manual follow-up triggered from CRM Lead Profile',
+        },
+        contact: {
+          name: currentLead.contact?.name || 'Unnamed Lead',
+          phone_number: phone,
+        },
+        lead: {
+          stage: currentLead.stage?.name || 'New',
+          budget: currentLead.budget || null,
+          configuration: currentLead.configuration || null,
+          preferred_call_time: currentLead.preferred_call_time || null,
+          custom_variables: currentLead.custom_variables || {},
+        },
+        conversation_history: conversationHistory,
+        call_history: callHistory,
+        previous_followups: previousFollowups,
+      };
+
+      // 1. Direct dispatch to configured outbound webhook URL
+      if (followupSettings.webhook_url && followupSettings.webhook_url.trim()) {
+        try {
+          await fetch(followupSettings.webhook_url.trim(), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(followupPayload),
+            mode: 'no-cors',
+          });
+        } catch (postErr) {
+          console.warn('Direct webhook POST notice:', postErr);
+        }
+      }
+
+      // 2. Also notify backend automation-api if deployed
+      try {
+        await fetch(`${import.meta.env.VITE_SUPABASE_URL || 'https://doucnsvarxdttarrxafg.supabase.co'}/functions/v1/automation-api`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${import.meta.env.VITE_SUPABASE_ANON_KEY}`,
+          },
+          body: JSON.stringify({
+            action: 'trigger_followup_webhook',
+            phone_number: phone,
+            webhook_url: followupSettings.webhook_url,
+          }),
+        });
+      } catch {}
+
+      // Save a local record so operator gets immediate feedback in dashboard
+      saveFollowupAction({
+        lead_id: currentLead.id,
+        contact_name: currentLead.contact?.name || 'Lead',
+        phone_number: phone,
+        follow_up_type: 'template',
+        template_name: 'Manual Follow-up Triggered',
+        reason: 'Manual trigger from Lead Profile Modal',
+        internal_note: 'Dispatched conversation and call history to external Follow-up Agent',
+      });
+
+      toastSuccess('Follow-up Triggered', `Lead data and conversation history dispatched to Follow-up Agent!`);
+      refreshLeadData();
+      onUpdate?.();
+    } catch (err) {
+      console.error('Error triggering follow-up webhook:', err);
+      toastError('Network Error', 'Network error while triggering follow-up webhook.');
+    } finally {
+      setIsTriggeringFollowup(false);
+    }
+  };
+
   // File handlers for Lead Chat
   const handleLeadFileFromPc = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -824,15 +955,28 @@ export const LeadProfileModal: React.FC<LeadProfileModalProps> = ({
           {/* Right: ElevenLabs Call Trigger, Priority Selector, Pipeline Stage & Close */}
           <div className="flex items-center space-x-3">
             {currentLead.contact?.phone_number && (
-              <button
-                onClick={handleTriggerCallForLead}
-                disabled={isTriggeringCall}
-                className="flex items-center space-x-2 px-3.5 py-1.5 bg-primary text-primary-foreground shadow-[0_0_20px_var(--primary-glow)] hover:bg-primary/85 rounded-xl text-xs font-semibold transition-all disabled:opacity-50 cursor-pointer"
-                title={`Place Outbound AI Call via ElevenLabs to ${formatPhoneNumber(currentLead.contact.phone_number)}`}
-              >
-                <PhoneCall className={cn("w-3.5 h-3.5", isTriggeringCall && "animate-bounce")} />
-                <span>{isTriggeringCall ? 'Calling Lead...' : 'Call with ElevenLabs AI'}</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={handleTriggerManualFollowup}
+                  disabled={isTriggeringFollowup}
+                  className="flex items-center space-x-1.5 px-3 py-1.5 bg-violet/15 hover:bg-violet/25 text-violet border border-violet/30 rounded-xl text-xs font-semibold transition-all disabled:opacity-50 cursor-pointer"
+                  title="Send full conversation transcript, call history, and lead context to Follow-up AI Agent"
+                >
+                  <Zap className={cn("w-3.5 h-3.5", isTriggeringFollowup && "animate-spin text-violet")} />
+                  <span>{isTriggeringFollowup ? 'Sending Data...' : 'Trigger Follow-up'}</span>
+                </button>
+
+                <button
+                  onClick={handleTriggerCallForLead}
+                  disabled={isTriggeringCall}
+                  className="flex items-center space-x-2 px-3.5 py-1.5 bg-primary text-primary-foreground shadow-[0_0_20px_var(--primary-glow)] hover:bg-primary/85 rounded-xl text-xs font-semibold transition-all disabled:opacity-50 cursor-pointer"
+                  title={`Place Outbound AI Call via ElevenLabs to ${formatPhoneNumber(currentLead.contact.phone_number)}`}
+                >
+                  <PhoneCall className={cn("w-3.5 h-3.5", isTriggeringCall && "animate-bounce")} />
+                  <span>{isTriggeringCall ? 'Calling Lead...' : 'Call with ElevenLabs AI'}</span>
+                </button>
+              </>
             )}
 
             {/* Priority Selector */}

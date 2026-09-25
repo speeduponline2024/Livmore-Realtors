@@ -24,7 +24,11 @@ import {
   Copy,
   Check,
   Sliders,
-  BellRing
+  BellRing,
+  PhoneCall,
+  UserCheck,
+  AlertCircle,
+  FileText
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { cn, formatPhoneNumber } from '@/lib/utils';
@@ -36,14 +40,15 @@ import { getStageColorStyles } from '@/lib/stages';
 import {
   getFollowupSettings,
   saveFollowupSettings,
-  getFollowupEventLogs,
-  logFollowupEvent,
   computeFollowupCandidates,
+  extractFollowupActionsFromLeads,
+  saveFollowupAction,
+  formatUnifiedConversation,
+  formatUnifiedCalls,
+  formatUnifiedPreviousFollowups,
   type FollowupSettings,
-  type FollowupEventLog,
   type FollowupCandidate,
-  type FollowupAnchorType,
-  type FollowupStep,
+  type FollowupActionRecord,
 } from '@/lib/followups';
 import type { CrmLead, CrmStage, CrmTask } from '@/types/database';
 
@@ -66,16 +71,17 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
 
   // Automated Follow-up State
   const [followupSettings, setFollowupSettings] = useState<FollowupSettings>(getFollowupSettings);
-  const [followupLogs, setFollowupLogs] = useState<FollowupEventLog[]>(getFollowupEventLogs);
   const [isTriggeringId, setIsTriggeringId] = useState<string | null>(null);
   const [isTestingWebhook, setIsTestingWebhook] = useState(false);
   const [isSavingSettings, setIsSavingSettings] = useState(false);
   const [copiedPayload, setCopiedPayload] = useState(false);
+  const [copiedActionPayload, setCopiedActionPayload] = useState(false);
 
   // Filters for Automated Re-engagement
-  const [queueAnchorFilter, setQueueAnchorFilter] = useState<'all' | FollowupAnchorType>('all');
-  const [logsStatusFilter, setLogsStatusFilter] = useState<'all' | 'replied' | 'read' | 'delivered' | 'dispatched' | 'failed'>('all');
-  const [logsSearch, setLogsSearch] = useState('');
+  const [candidateFilter, setCandidateFilter] = useState<'all' | 'due' | 'upcoming'>('all');
+  const [candidateSearch, setCandidateSearch] = useState('');
+  const [historyFilter, setHistoryFilter] = useState<'all' | 'template' | 'call' | 'none'>('all');
+  const [historySearch, setHistorySearch] = useState('');
 
   // CRM Tasks State
   const [tasks, setTasks] = useState<EnrichedTask[]>([]);
@@ -128,7 +134,8 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
             contact:contacts(*),
             stage:crm_stages(*),
             tasks:crm_tasks(*),
-            call_logs:call_logs(*)
+            call_logs:call_logs(*),
+            notes:crm_notes(*)
           `)
           .order('updated_at', { ascending: false }),
       ]);
@@ -155,6 +162,12 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
       .on('postgres_changes', { event: '*', schema: 'public', table: 'crm_leads' }, () => {
         fetchData();
       })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'crm_notes' }, () => {
+        fetchData();
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'messages' }, () => {
+        fetchData();
+      })
       .subscribe();
 
     return () => {
@@ -162,139 +175,179 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
     };
   }, []);
 
-  // Compute Upcoming Follow-up Candidates
-  const upcomingCandidates = useMemo(() => {
-    return computeFollowupCandidates(leads, followupSettings, followupLogs);
-  }, [leads, followupSettings, followupLogs]);
+  // Compute Upcoming Follow-up Candidates (24-Hour Rolling Inactivity)
+  const candidates = useMemo(() => {
+    return computeFollowupCandidates(leads, followupSettings);
+  }, [leads, followupSettings]);
 
   // Filtered Upcoming Candidates
   const filteredCandidates = useMemo(() => {
-    return upcomingCandidates.filter(c => {
-      if (queueAnchorFilter !== 'all' && c.anchor_type !== queueAnchorFilter) return false;
-      return true;
-    });
-  }, [upcomingCandidates, queueAnchorFilter]);
-
-  // Filtered Follow-up Logs
-  const filteredLogs = useMemo(() => {
-    return followupLogs.filter(log => {
-      if (logsStatusFilter !== 'all' && log.status !== logsStatusFilter) return false;
-      if (logsSearch.trim()) {
-        const query = logsSearch.toLowerCase();
-        const matchesName = log.contact_name.toLowerCase().includes(query);
-        const matchesPhone = log.phone_number.includes(query);
-        const matchesTemplate = (log.template_sent || '').toLowerCase().includes(query);
-        const matchesSummary = (log.response_summary || '').toLowerCase().includes(query);
-        if (!matchesName && !matchesPhone && !matchesTemplate && !matchesSummary) return false;
+    return candidates.filter(c => {
+      if (candidateFilter === 'due' && !c.is_due) return false;
+      if (candidateFilter === 'upcoming' && c.is_due) return false;
+      if (candidateSearch.trim()) {
+        const q = candidateSearch.toLowerCase();
+        const matchName = c.contact_name.toLowerCase().includes(q);
+        const matchPhone = c.phone_number.includes(q);
+        const matchStage = c.stage_name.toLowerCase().includes(q);
+        if (!matchName && !matchPhone && !matchStage) return false;
       }
       return true;
     });
-  }, [followupLogs, logsStatusFilter, logsSearch]);
+  }, [candidates, candidateFilter, candidateSearch]);
+
+  // Extract recorded Follow-up Actions (from lead.custom_variables.followup_history & local storage)
+  const actionHistory = useMemo(() => {
+    return extractFollowupActionsFromLeads(leads);
+  }, [leads]);
+
+  // Filtered Action History
+  const filteredHistory = useMemo(() => {
+    return actionHistory.filter(act => {
+      if (historyFilter !== 'all' && act.follow_up_type !== historyFilter) return false;
+      if (historySearch.trim()) {
+        const q = historySearch.toLowerCase();
+        const matchName = act.contact_name.toLowerCase().includes(q);
+        const matchPhone = act.phone_number.includes(q);
+        const matchTemplate = (act.template_name || '').toLowerCase().includes(q);
+        const matchReason = (act.reason || '').toLowerCase().includes(q);
+        const matchNote = (act.internal_note || '').toLowerCase().includes(q);
+        if (!matchName && !matchPhone && !matchTemplate && !matchReason && !matchNote) return false;
+      }
+      return true;
+    });
+  }, [actionHistory, historyFilter, historySearch]);
 
   // KPI Metrics Calculation
   const metrics = useMemo(() => {
-    const totalDispatched = followupLogs.length;
-    const repliedCount = followupLogs.filter(l => l.status === 'replied').length;
-    const readCount = followupLogs.filter(l => l.status === 'read').length;
-    const reEngagementRate = totalDispatched > 0 
-      ? Math.round(((repliedCount + readCount) / totalDispatched) * 100) 
-      : 0;
-    const activeSequencesCount = followupSettings.sequences.filter(s => s.is_enabled).length;
-    const dueCount = upcomingCandidates.filter(c => c.is_due).length;
+    const totalActions = actionHistory.length;
+    const dueCount = candidates.filter(c => c.is_due).length;
+    const queueTotal = candidates.length;
+    const templateActions = actionHistory.filter(a => a.follow_up_type === 'template').length;
+    const callActions = actionHistory.filter(a => a.follow_up_type === 'call').length;
 
     return {
-      totalDispatched,
-      reEngagementRate,
-      repliedCount,
-      activeSequencesCount,
+      totalActions,
       dueCount,
-      queueTotal: upcomingCandidates.length,
+      queueTotal,
+      templateActions,
+      callActions,
+      inactivityHours: followupSettings.inactivity_hours || 24,
     };
-  }, [followupLogs, followupSettings, upcomingCandidates]);
+  }, [actionHistory, candidates, followupSettings]);
 
-  // Trigger Follow-up Webhook Action (Dispatches to Edge function / n8n)
+  // Trigger Follow-up Webhook Action for Candidate (Sends unified conversation, call, and follow-up history)
   const handleTriggerCandidateWebhook = async (candidate: FollowupCandidate) => {
-    const candidateKey = `${candidate.lead_id}-${candidate.anchor_type}-${candidate.step_number}`;
-    setIsTriggeringId(candidateKey);
+    setIsTriggeringId(candidate.lead_id);
 
     try {
-      // Call backend Edge Function trigger_followup_webhook
-      const res = await fetch(`${import.meta.env.VITE_SUPABASE_URL || 'https://doucnsvarxdttarrxafg.supabase.co'}/functions/v1/automation-api`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${import.meta.env.VITE_SUPABASE_ANON_KEY}`,
+      const candidateLead = leads.find(l => l.id === candidate.lead_id);
+
+      // Fetch messages for contact
+      const { data: messages } = await supabase
+        .from('messages')
+        .select('*')
+        .eq('contact_id', candidate.contact_id)
+        .order('created_at', { ascending: true })
+        .limit(100);
+
+      // Fetch calls for lead/contact
+      const last10 = candidate.phone_number.slice(-10);
+      const { data: callLogs } = await supabase
+        .from('call_logs')
+        .select('*')
+        .or(`lead_id.eq.${candidate.lead_id},contact_id.eq.${candidate.contact_id},to_number.ilike.%${last10}%`)
+        .order('created_at', { ascending: true });
+
+      // Fetch notes for lead
+      const { data: notes } = await supabase
+        .from('crm_notes')
+        .select('*')
+        .eq('lead_id', candidate.lead_id)
+        .order('created_at', { ascending: true });
+
+      // Format conversation, call, and previous follow-ups as single strings
+      const conversationHistory = formatUnifiedConversation(messages || []);
+      const callHistory = formatUnifiedCalls(callLogs || []);
+      const previousFollowups = formatUnifiedPreviousFollowups(
+        candidateLead?.custom_variables?.followup_history,
+        notes || candidateLead?.notes
+      );
+
+      // Build clean outbound payload strictly matching user specifications (no lead_id, no anchor_type)
+      const followupPayload = {
+        event: 'followup_trigger_due',
+        timestamp: new Date().toISOString(),
+        phone_number: candidate.phone_number,
+        trigger: {
+          condition: '24h_inactivity',
+          description: 'Follow-up triggered: 24 hours of inactivity across all communication',
         },
-        body: JSON.stringify({
-          action: 'trigger_followup_webhook',
+        contact: {
+          name: candidate.contact_name,
           phone_number: candidate.phone_number,
-          lead_id: candidate.lead_id,
-          anchor_type: candidate.anchor_type,
-          step_number: candidate.step_number,
-          elapsed_text: candidate.interval_text,
-          webhook_url: followupSettings.webhook_url,
-        }),
-      });
+        },
+        lead: {
+          stage: candidate.stage_name,
+          budget: candidate.budget || null,
+          configuration: candidate.configuration || null,
+          preferred_call_time: candidateLead?.preferred_call_time || null,
+          custom_variables: candidateLead?.custom_variables || {},
+        },
+        conversation_history: conversationHistory,
+        call_history: callHistory,
+        previous_followups: previousFollowups,
+      };
 
-      const data = await res.json();
+      // 1. Direct dispatch to configured outbound webhook URL
+      if (followupSettings.webhook_url && followupSettings.webhook_url.trim()) {
+        try {
+          await fetch(followupSettings.webhook_url.trim(), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(followupPayload),
+            mode: 'no-cors',
+          });
+        } catch (postErr) {
+          console.warn('Direct webhook POST notice:', postErr);
+        }
+      }
 
-      // Log event in local history
-      const newLog = logFollowupEvent({
+      // 2. Also notify backend automation-api if deployed
+      try {
+        await fetch(`${import.meta.env.VITE_SUPABASE_URL || 'https://doucnsvarxdttarrxafg.supabase.co'}/functions/v1/automation-api`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${import.meta.env.VITE_SUPABASE_ANON_KEY}`,
+          },
+          body: JSON.stringify({
+            action: 'trigger_followup_webhook',
+            phone_number: candidate.phone_number,
+            webhook_url: followupSettings.webhook_url,
+          }),
+        });
+      } catch {}
+
+      toastSuccess(`Lead data & conversation history sent to Follow-up Agent for ${candidate.contact_name}!`);
+
+      // Save a local record so operator gets immediate feedback in dashboard
+      saveFollowupAction({
         lead_id: candidate.lead_id,
-        contact_id: candidate.contact_id,
         contact_name: candidate.contact_name,
         phone_number: candidate.phone_number,
-        anchor_type: candidate.anchor_type,
-        step_number: candidate.step_number,
-        elapsed_text: candidate.interval_text,
-        template_sent: 'livmore_brochure_invite',
-        status: 'dispatched',
-        response_summary: `Dispatched Step ${candidate.step_number} webhook to n8n external AI agent.`,
+        follow_up_type: 'template',
+        template_name: 'Webhook Triggered',
+        reason: 'Manual trigger from Follow-up Dashboard',
+        internal_note: `Dispatched full context (inactivity: ${candidate.hours_inactive}h) to external webhook`,
       });
-
-      setFollowupLogs(prev => [newLog, ...prev]);
-
-      if (!res.ok) {
-        toastWarning(`Follow-up logged (${data.error || 'Webhook dispatched in offline mode'}).`);
-      } else {
-        toastSuccess(`Smart Follow-up dispatched to n8n AI agent for ${candidate.contact_name}!`);
-      }
+      fetchData();
     } catch (err: unknown) {
       console.error('Trigger candidate error:', err);
-      // Still log event locally so sequence progresses smoothly
-      const fallbackLog = logFollowupEvent({
-        lead_id: candidate.lead_id,
-        contact_id: candidate.contact_id,
-        contact_name: candidate.contact_name,
-        phone_number: candidate.phone_number,
-        anchor_type: candidate.anchor_type,
-        step_number: candidate.step_number,
-        elapsed_text: candidate.interval_text,
-        status: 'dispatched',
-        response_summary: 'Webhook dispatched to external automation endpoint.',
-      });
-      setFollowupLogs(prev => [fallbackLog, ...prev]);
-      toastSuccess(`Smart Follow-up triggered for ${candidate.contact_name}!`);
+      toastError('Network error while triggering follow-up webhook.');
     } finally {
       setIsTriggeringId(null);
     }
-  };
-
-  // Skip Candidate Step
-  const handleSkipCandidate = (candidate: FollowupCandidate) => {
-    const skippedLog = logFollowupEvent({
-      lead_id: candidate.lead_id,
-      contact_id: candidate.contact_id,
-      contact_name: candidate.contact_name,
-      phone_number: candidate.phone_number,
-      anchor_type: candidate.anchor_type,
-      step_number: candidate.step_number,
-      elapsed_text: candidate.interval_text,
-      status: 'dispatched',
-      response_summary: `Manually skipped step ${candidate.step_number} by operator.`,
-    });
-    setFollowupLogs(prev => [skippedLog, ...prev]);
-    toastSuccess(`Skipped Step ${candidate.step_number} for ${candidate.contact_name}.`);
   };
 
   // Test Outbound Webhook Connectivity
@@ -309,31 +362,29 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
         event: 'followup_trigger_due',
         timestamp: new Date().toISOString(),
         is_test_ping: true,
+        phone_number: '919876543210',
         trigger: {
-          anchor_type: 'preferred_call_time',
-          step_number: 1,
-          elapsed_text: '24 Hours',
-          description: 'Follow-up triggered based on Preferred Call Time (24 Hours post-call)',
+          condition: '24h_inactivity',
+          hours_inactive: 24,
+          description: 'Follow-up triggered: 24 hours of inactivity across all channels',
         },
         contact: {
-          id: 'test-contact-123',
-          name: 'Lead Name (Test Lead)',
+          name: 'Lead Name (Sample)',
           phone_number: '919876543210',
         },
         lead: {
-          id: 'test-lead-456',
-          title: 'Lead Name - Luxury Villa Plots',
           stage: 'Call Completed',
           budget: '₹1.2 Cr',
           configuration: 'Villa Plot',
-          preferred_call_time: new Date(Date.now() - 86400000).toISOString(),
+          preferred_call_time: new Date().toISOString(),
           custom_variables: {
             preferred_location: 'Prime Belt',
+            lead_source: 'Meta Ad Campaign',
           },
         },
-        all_conversation: `[Sep 20, 10:30 AM] Customer: Hi, please share the project brochure.\n[Sep 20, 10:32 AM] Template (livmore_brochure_invite): Thank you for your interest in Livmore Realtors! Here is the latest project brochure.\n[Sep 20, 11:15 AM] Customer: What are the payment schemes available?\n[Sep 20, 11:20 AM] AI Agent / Team: We have construction-linked and flexible milestone plans.`,
-        call_history: `Call 1 (Sep 20, 2026, 04:00 PM): Status: completed | Duration: 58s\nSummary: AI agent answered query regarding plot plans and pricing. Client requested callback on Saturday for site visit booking.`,
-        has_calls: true,
+        conversation_history: `[Sep 24, 2026, 10:30 AM] Customer: Hi, please share the project brochure.\n[Sep 24, 2026, 10:32 AM] Business (Template: livmore_brochure_invite): Thank you for your interest! Here is our latest brochure.\n[Sep 24, 2026, 11:15 AM] Customer: What are the payment schemes available?\n[Sep 24, 2026, 11:20 AM] Business: We have flexible milestone plans.`,
+        call_history: `Call 1 (Sep 24, 2026, 04:00 PM): Status: completed | Duration: 58s\nSummary: AI agent answered query regarding plot plans and pricing. Client requested callback on Saturday.`,
+        previous_followups: `No previous follow-up recorded yet.`,
       };
 
       await fetch(followupSettings.webhook_url, {
@@ -343,7 +394,7 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
         mode: 'no-cors',
       });
 
-      toastSuccess('Test Follow-up Webhook dispatched to n8n! Check your workflow execution logs.');
+      toastSuccess('Test Follow-up Webhook dispatched! Check your webhook receiver / n8n workflow execution logs.');
     } catch (err) {
       console.error('Test webhook failed:', err);
       toastError('Network error while testing webhook URL. Please check connection and URL format.');
@@ -362,7 +413,7 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
       };
       saveFollowupSettings(updated);
       setFollowupSettings(updated);
-      toastSuccess('Follow-up sequences and webhook settings saved successfully!');
+      toastSuccess('Follow-up settings saved successfully!');
     } catch (err) {
       console.error('Error saving settings:', err);
       toastError('Failed to save settings.');
@@ -371,77 +422,19 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
     }
   };
 
-  // Sequence Builder Handlers
-  const handleToggleSequence = (seqId: string) => {
-    setFollowupSettings(prev => ({
-      ...prev,
-      sequences: prev.sequences.map(s => s.id === seqId ? { ...s, is_enabled: !s.is_enabled } : s),
-    }));
-  };
-
-  const handleUpdateStep = (
-    seqId: string, 
-    stepId: string, 
-    field: keyof FollowupStep, 
-    value: any
-  ) => {
-    setFollowupSettings(prev => ({
-      ...prev,
-      sequences: prev.sequences.map(seq => {
-        if (seq.id !== seqId) return seq;
-        return {
-          ...seq,
-          steps: seq.steps.map(step => {
-            if (step.id !== stepId) return step;
-            return { ...step, [field]: value };
-          }),
-        };
-      }),
-    }));
-  };
-
-  const handleAddStep = (seqId: string) => {
-    setFollowupSettings(prev => ({
-      ...prev,
-      sequences: prev.sequences.map(seq => {
-        if (seq.id !== seqId) return seq;
-        const nextStepNum = seq.steps.length + 1;
-        const newStep: FollowupStep = {
-          id: `step_${Date.now()}`,
-          step_number: nextStepNum,
-          interval_value: nextStepNum * 2,
-          interval_unit: 'days',
-          label: `Step ${nextStepNum} Follow-up Check-in`,
-        };
-        return {
-          ...seq,
-          steps: [...seq.steps, newStep],
-        };
-      }),
-    }));
-    toastSuccess('New follow-up interval step added.');
-  };
-
-  const handleDeleteStep = (seqId: string, stepId: string) => {
-    setFollowupSettings(prev => ({
-      ...prev,
-      sequences: prev.sequences.map(seq => {
-        if (seq.id !== seqId) return seq;
-        const filtered = seq.steps.filter(s => s.id !== stepId);
-        // Re-number steps
-        const renumbered = filtered.map((s, idx) => ({ ...s, step_number: idx + 1 }));
-        return { ...seq, steps: renumbered };
-      }),
-    }));
-    toastSuccess('Interval step removed.');
-  };
-
   // Copy sample payload
   const handleCopySamplePayload = (payloadStr: string) => {
     navigator.clipboard.writeText(payloadStr);
     setCopiedPayload(true);
     setTimeout(() => setCopiedPayload(false), 2000);
     toastSuccess('Webhook JSON payload copied to clipboard!');
+  };
+
+  const handleCopyActionPayload = (payloadStr: string) => {
+    navigator.clipboard.writeText(payloadStr);
+    setCopiedActionPayload(true);
+    setTimeout(() => setCopiedActionPayload(false), 2000);
+    toastSuccess('Inbound Action JSON schema copied to clipboard!');
   };
 
   // CRM Task handlers
@@ -628,63 +621,69 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
     }));
   }, [leads]);
 
-  // Helper: Anchor badge info
-  const getAnchorMeta = (type: FollowupAnchorType) => {
-    switch (type) {
-      case 'preferred_call_time':
+  // Source Badge Helper for Candidate
+  const getSourceBadge = (source: FollowupCandidate['last_activity_source']) => {
+    switch (source) {
+      case 'customer_message':
         return {
-          title: 'Preferred Call Time',
-          badgeClass: 'bg-blue-500/10 text-blue-500 border-blue-500/20',
-          icon: <Phone className="w-3.5 h-3.5 shrink-0" />,
-        };
-      case 'site_visit_time':
-        return {
-          title: 'Site Visit Time',
+          title: 'Customer Message',
           badgeClass: 'bg-emerald-500/10 text-emerald-500 border-emerald-500/20',
-          icon: <Calendar className="w-3.5 h-3.5 shrink-0" />,
+          icon: <MessageSquare className="w-3 h-3" />,
         };
-      case 'last_message_inactivity':
+      case 'business_message':
         return {
-          title: 'WhatsApp Inactivity',
+          title: 'Business Reply',
+          badgeClass: 'bg-blue-500/10 text-blue-500 border-blue-500/20',
+          icon: <Send className="w-3 h-3" />,
+        };
+      case 'template':
+        return {
+          title: 'Template Sent',
           badgeClass: 'bg-violet/10 text-violet border-violet/20',
-          icon: <MessageSquare className="w-3.5 h-3.5 shrink-0" />,
+          icon: <Bot className="w-3 h-3" />,
+        };
+      case 'call':
+        return {
+          title: 'Voice Call',
+          badgeClass: 'bg-amber-500/10 text-amber-500 border-amber-500/20',
+          icon: <PhoneCall className="w-3 h-3" />,
+        };
+      case 'created':
+      default:
+        return {
+          title: 'Lead Created',
+          badgeClass: 'bg-muted/70 text-muted-foreground border-border',
+          icon: <UserCheck className="w-3 h-3" />,
         };
     }
   };
 
-  // Helper: Status badge info
-  const getStatusBadge = (status: FollowupEventLog['status']) => {
-    switch (status) {
-      case 'replied':
+  // Follow-up Action Badge Helper
+  const getActionBadge = (type: FollowupActionRecord['follow_up_type'], templateName?: string | null, callTime?: string | null) => {
+    switch (type) {
+      case 'template':
         return (
-          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/15 text-emerald-500 border border-emerald-500/30">
-            <CheckCircle2 className="w-3 h-3" /> Replied
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold bg-emerald-500/15 text-emerald-500 border border-emerald-500/30">
+            <MessageSquare className="w-3.5 h-3.5" />
+            <span>Template: {templateName || 'WhatsApp Template'}</span>
           </span>
         );
-      case 'read':
+      case 'call':
         return (
-          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-blue-500/15 text-blue-500 border border-blue-500/30">
-            <Check className="w-3 h-3" /> Read
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold bg-blue-500/15 text-blue-500 border border-blue-500/30">
+            <PhoneCall className="w-3.5 h-3.5" />
+            <span>Scheduled Call {callTime ? `at ${new Date(callTime).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}` : ''}</span>
           </span>
         );
-      case 'delivered':
+      case 'none':
         return (
-          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-violet/15 text-violet border border-violet/30">
-            Delivered
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold bg-muted text-muted-foreground border border-border">
+            <Clock className="w-3.5 h-3.5" />
+            <span>Moved to Dormant</span>
           </span>
         );
-      case 'dispatched':
-        return (
-          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-amber-500/15 text-amber-500 border border-amber-500/30">
-            Dispatched
-          </span>
-        );
-      case 'failed':
-        return (
-          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-destructive/15 text-destructive border border-destructive/30">
-            Failed
-          </span>
-        );
+      default:
+        return null;
     }
   };
 
@@ -843,8 +842,8 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
               <CalendarClock className="w-4 h-4" />
             </div>
             <div>
-              <h1 className="text-sm font-bold tracking-tight">Smart Follow-ups & Triggers</h1>
-              <p className="text-[11px] text-muted-foreground">Automated multi-step re-engagement & CRM pipeline sequences</p>
+              <h1 className="text-sm font-bold tracking-tight">Smart Follow-up System</h1>
+              <p className="text-[11px] text-muted-foreground">Rolling 24-hour inactivity engine & AI webhook re-engagement</p>
             </div>
           </div>
 
@@ -874,7 +873,7 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
               )}
             >
               <Sliders className="w-3.5 h-3.5 text-violet" />
-              <span>Sequences & Triggers Setup</span>
+              <span>Settings & Webhook API</span>
             </button>
           </div>
         </div>
@@ -915,27 +914,41 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
             {/* Top KPI Metrics Banner */}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               
-              {/* Metric 1: Total Dispatched */}
+              {/* Metric 1: Due Now */}
               <div className="glass-panel border border-border rounded-2xl p-4.5 shadow-2xs flex items-center justify-between">
                 <div>
-                  <span className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider block">Total Dispatched</span>
+                  <span className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider block">Follow-up Due Now</span>
                   <div className="flex items-baseline gap-2 mt-1">
-                    <span className="text-2xl font-black text-foreground tracking-tight">{metrics.totalDispatched}</span>
-                    <span className="text-[11px] text-muted-foreground">re-engagements</span>
+                    <span className="text-2xl font-black text-foreground tracking-tight">{metrics.dueCount}</span>
+                    <span className="text-[11px] text-amber-500 font-semibold">&gt;{metrics.inactivityHours}h inactive</span>
                   </div>
                 </div>
-                <div className="w-11 h-11 rounded-xl bg-primary/10 border border-primary/25 flex items-center justify-center text-primary shrink-0">
-                  <Send className="w-5 h-5" />
+                <div className="w-11 h-11 rounded-xl bg-amber-500/10 border border-amber-500/25 flex items-center justify-center text-amber-500 shrink-0">
+                  <BellRing className="w-5 h-5" />
                 </div>
               </div>
 
-              {/* Metric 2: Re-Engagement Rate */}
+              {/* Metric 2: Monitored Pipeline */}
               <div className="glass-panel border border-border rounded-2xl p-4.5 shadow-2xs flex items-center justify-between">
                 <div>
-                  <span className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider block">Re-Engagement Rate</span>
+                  <span className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider block">Monitored Pipeline</span>
                   <div className="flex items-baseline gap-2 mt-1">
-                    <span className="text-2xl font-black text-foreground tracking-tight">{metrics.reEngagementRate}%</span>
-                    <span className="text-[11px] text-emerald-500 font-semibold">({metrics.repliedCount} replied)</span>
+                    <span className="text-2xl font-black text-foreground tracking-tight">{metrics.queueTotal}</span>
+                    <span className="text-[11px] text-muted-foreground">leads tracked</span>
+                  </div>
+                </div>
+                <div className="w-11 h-11 rounded-xl bg-primary/10 border border-primary/25 flex items-center justify-center text-primary shrink-0">
+                  <Clock className="w-5 h-5" />
+                </div>
+              </div>
+
+              {/* Metric 3: Actions Executed */}
+              <div className="glass-panel border border-border rounded-2xl p-4.5 shadow-2xs flex items-center justify-between">
+                <div>
+                  <span className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider block">Follow-up Actions Logged</span>
+                  <div className="flex items-baseline gap-2 mt-1">
+                    <span className="text-2xl font-black text-foreground tracking-tight">{metrics.totalActions}</span>
+                    <span className="text-[11px] text-emerald-500 font-semibold">{metrics.templateActions} templates, {metrics.callActions} calls</span>
                   </div>
                 </div>
                 <div className="w-11 h-11 rounded-xl bg-emerald-500/10 border border-emerald-500/25 flex items-center justify-center text-emerald-500 shrink-0">
@@ -943,36 +956,22 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
                 </div>
               </div>
 
-              {/* Metric 3: Active Sequences */}
+              {/* Metric 4: Inactivity Window */}
               <div className="glass-panel border border-border rounded-2xl p-4.5 shadow-2xs flex items-center justify-between">
                 <div>
-                  <span className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider block">Active Sequences</span>
+                  <span className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider block">Inactivity Window</span>
                   <div className="flex items-baseline gap-2 mt-1">
-                    <span className="text-2xl font-black text-foreground tracking-tight">{metrics.activeSequencesCount} / 3</span>
-                    <span className="text-[11px] text-muted-foreground">anchors enabled</span>
+                    <span className="text-2xl font-black text-foreground tracking-tight">{metrics.inactivityHours} Hours</span>
+                    <span className="text-[11px] text-muted-foreground">rolling reset</span>
                   </div>
                 </div>
                 <div className="w-11 h-11 rounded-xl bg-violet/10 border border-violet/25 flex items-center justify-center text-violet shrink-0">
                   <Zap className="w-5 h-5" />
                 </div>
               </div>
-
-              {/* Metric 4: Scheduled & Due */}
-              <div className="glass-panel border border-border rounded-2xl p-4.5 shadow-2xs flex items-center justify-between">
-                <div>
-                  <span className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider block">Queue Due Now</span>
-                  <div className="flex items-baseline gap-2 mt-1">
-                    <span className="text-2xl font-black text-foreground tracking-tight">{metrics.dueCount}</span>
-                    <span className="text-[11px] text-muted-foreground">of {metrics.queueTotal} in queue</span>
-                  </div>
-                </div>
-                <div className="w-11 h-11 rounded-xl bg-amber-500/10 border border-amber-500/25 flex items-center justify-center text-amber-500 shrink-0">
-                  <BellRing className="w-5 h-5" />
-                </div>
-              </div>
             </div>
 
-            {/* Dashboard Sub-navigation: Automated Engine vs Manual CRM Tasks */}
+            {/* Dashboard Sub-navigation: Automated Follow-up Engine vs Manual CRM Tasks */}
             <div className="flex items-center justify-between border-b border-border pb-3">
               <div className="flex items-center gap-2 bg-muted/40 p-1 rounded-xl border border-border">
                 <button
@@ -986,7 +985,7 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
                   )}
                 >
                   <Bot className="w-3.5 h-3.5 text-primary" />
-                  <span>Automated Follow-up Engine ({metrics.queueTotal})</span>
+                  <span>24-Hour Follow-up Engine ({metrics.queueTotal})</span>
                 </button>
                 <button
                   type="button"
@@ -1005,12 +1004,12 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
 
               {/* Status indicator */}
               <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                <span className="inline-block w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-                <span>Follow-up Engine is active & listening</span>
+                <span className={cn("inline-block w-2 h-2 rounded-full", followupSettings.is_enabled ? "bg-emerald-500 animate-pulse" : "bg-muted-foreground")} />
+                <span>{followupSettings.is_enabled ? 'Rolling 24h Inactivity Engine Active' : 'Follow-up Engine Paused'}</span>
               </div>
             </div>
 
-            {/* SECTION A: AUTOMATED ENGINE (UPCOMING QUEUE + DISPATCHED ACTIVITY FEED) */}
+            {/* SECTION A: AUTOMATED ENGINE (UPCOMING QUEUE + ACTION HISTORY) */}
             {dashboardSection === 'automated' && (
               <div className="space-y-6">
 
@@ -1020,38 +1019,50 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
                     <div>
                       <div className="flex items-center gap-2">
                         <Clock className="w-4 h-4 text-primary" />
-                        <h2 className="text-sm font-bold text-foreground">Upcoming Follow-up Queue</h2>
+                        <h2 className="text-sm font-bold text-foreground">Follow-up Inactivity Queue</h2>
                         <span className="px-2 py-0.5 text-[10px] font-bold rounded-full bg-primary/10 text-primary border border-primary/20">
-                          {filteredCandidates.length} Active Leads
+                          {filteredCandidates.length} Leads
                         </span>
                       </div>
                       <p className="text-xs text-muted-foreground mt-0.5">
-                        Leads monitored across scheduled call time, site visit date, and WhatsApp inactivity sequences.
+                        Monitors all communication. If no message or call occurs for 24 hours, lead is marked due and ready for dispatch.
                       </p>
                     </div>
 
-                    {/* Filter by Anchor */}
-                    <div className="flex items-center gap-1.5 bg-muted/40 p-1 rounded-xl border border-border text-xs">
-                      {[
-                        { id: 'all' as const, label: 'All Anchors' },
-                        { id: 'preferred_call_time' as const, label: 'Call Time' },
-                        { id: 'site_visit_time' as const, label: 'Site Visit' },
-                        { id: 'last_message_inactivity' as const, label: 'Inactivity' },
-                      ].map(f => (
-                        <button
-                          key={f.id}
-                          type="button"
-                          onClick={() => setQueueAnchorFilter(f.id)}
-                          className={cn(
-                            "px-2.5 py-1 rounded-lg font-semibold transition-all cursor-pointer",
-                            queueAnchorFilter === f.id
-                              ? "bg-card text-foreground shadow-2xs font-bold"
-                              : "text-muted-foreground hover:text-foreground"
-                          )}
-                        >
-                          {f.label}
-                        </button>
-                      ))}
+                    {/* Filter & Search */}
+                    <div className="flex items-center gap-2.5 flex-wrap">
+                      <div className="relative w-48">
+                        <Search className="absolute left-2.5 top-2 w-3 h-3 text-muted-foreground" />
+                        <input
+                          type="text"
+                          placeholder="Search lead or phone..."
+                          value={candidateSearch}
+                          onChange={(e) => setCandidateSearch(e.target.value)}
+                          className="w-full pl-7.5 pr-2.5 py-1 bg-card/70 border border-border rounded-lg text-xs text-foreground placeholder:text-muted-foreground focus:outline-hidden focus:ring-1 focus:ring-primary"
+                        />
+                      </div>
+
+                      <div className="flex items-center gap-1 bg-muted/40 p-0.5 rounded-lg border border-border text-xs">
+                        {[
+                          { id: 'all' as const, label: 'All' },
+                          { id: 'due' as const, label: `Due Now (${metrics.dueCount})` },
+                          { id: 'upcoming' as const, label: 'Upcoming' },
+                        ].map(f => (
+                          <button
+                            key={f.id}
+                            type="button"
+                            onClick={() => setCandidateFilter(f.id)}
+                            className={cn(
+                              "px-2.5 py-1 rounded-md font-semibold text-[11px] transition-all cursor-pointer",
+                              candidateFilter === f.id
+                                ? "bg-card text-foreground shadow-2xs font-bold"
+                                : "text-muted-foreground hover:text-foreground"
+                            )}
+                          >
+                            {f.label}
+                          </button>
+                        ))}
+                      </div>
                     </div>
                   </div>
 
@@ -1059,38 +1070,48 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
                   {filteredCandidates.length === 0 ? (
                     <div className="p-8 text-center text-xs text-muted-foreground border border-dashed border-border rounded-xl bg-card/40 space-y-1.5">
                       <CheckCircle2 className="w-6 h-6 text-emerald-500 mx-auto mb-1" />
-                      <p className="font-semibold text-foreground">All follow-up sequences are up to date!</p>
-                      <p>No pending re-engagements in the upcoming queue right now.</p>
+                      <p className="font-semibold text-foreground">All leads are within the active communication window!</p>
+                      <p>No leads currently exceed the {metrics.inactivityHours}-hour inactivity threshold.</p>
                     </div>
                   ) : (
                     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
                       {filteredCandidates.map(candidate => {
-                        const anchorMeta = getAnchorMeta(candidate.anchor_type);
-                        const candidateKey = `${candidate.lead_id}-${candidate.anchor_type}-${candidate.step_number}`;
-                        const isTriggering = isTriggeringId === candidateKey;
+                        const sourceMeta = getSourceBadge(candidate.last_activity_source);
+                        const isTriggering = isTriggeringId === candidate.lead_id;
+
+                        let lastDateStr = candidate.last_activity_time;
+                        try {
+                          lastDateStr = new Date(candidate.last_activity_time).toLocaleString('en-IN', {
+                            month: 'short',
+                            day: 'numeric',
+                            hour: '2-digit',
+                            minute: '2-digit',
+                            hour12: true,
+                          });
+                        } catch {}
 
                         return (
                           <div
-                            key={candidateKey}
+                            key={candidate.lead_id}
                             className="glass-panel border border-border rounded-xl p-4 transition-all hover:border-primary/50 flex flex-col justify-between gap-3 shadow-2xs"
                           >
-                            <div className="space-y-2">
-                              {/* Top Bar: Anchor badge & Due status */}
+                            <div className="space-y-2.5">
+                              {/* Top Bar: Inactivity Due status */}
                               <div className="flex items-center justify-between gap-2">
-                                <span className={cn("inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold border", anchorMeta.badgeClass)}>
-                                  {anchorMeta.icon}
-                                  <span>{anchorMeta.title}</span>
-                                </span>
-
                                 <span
                                   className={cn(
-                                    "px-2 py-0.5 rounded-full text-[10px] font-bold border shadow-2xs",
+                                    "px-2.5 py-0.5 rounded-full text-[10px] font-bold border shadow-2xs inline-flex items-center gap-1",
                                     candidate.is_due
-                                      ? "bg-emerald-500/15 text-emerald-500 border-emerald-500/30 animate-pulse"
+                                      ? "bg-amber-500/15 text-amber-500 border-amber-500/30 animate-pulse"
                                       : "bg-muted/70 text-muted-foreground border-border"
                                   )}
                                 >
-                                  {candidate.remaining_text}
+                                  <Clock className="w-3 h-3" />
+                                  <span>{candidate.remaining_text}</span>
+                                </span>
+
+                                <span className="text-[10px] font-semibold text-muted-foreground px-2 py-0.5 rounded-md bg-muted/50 border border-border/60">
+                                  {candidate.stage_name}
                                 </span>
                               </div>
 
@@ -1099,19 +1120,25 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
                                 <h3 className="text-xs font-bold text-foreground truncate">
                                   {candidate.contact_name}
                                 </h3>
-                                <p className="text-[11px] text-muted-foreground">
+                                <p className="text-[11px] text-muted-foreground font-mono">
                                   {formatPhoneNumber(candidate.phone_number)}
                                 </p>
                               </div>
 
-                              {/* Sequence Step Info */}
-                              <div className="p-2 rounded-lg bg-card/60 border border-border/80 text-[11px] flex items-center justify-between">
-                                <span className="font-semibold text-foreground">
-                                  Step {candidate.step_number}
-                                </span>
-                                <span className="text-muted-foreground font-medium">
-                                  {candidate.interval_text} post-anchor
-                                </span>
+                              {/* Last Activity Card */}
+                              <div className="p-2.5 rounded-lg bg-card/60 border border-border/80 text-[11px] space-y-1">
+                                <div className="flex items-center justify-between gap-1">
+                                  <span className={cn("inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-semibold border", sourceMeta.badgeClass)}>
+                                    {sourceMeta.icon}
+                                    <span>{sourceMeta.title}</span>
+                                  </span>
+                                  <span className="text-[10px] text-muted-foreground">
+                                    {lastDateStr}
+                                  </span>
+                                </div>
+                                <p className="text-muted-foreground text-[10px] line-clamp-1 truncate" title={candidate.last_activity_description}>
+                                  {candidate.last_activity_description}
+                                </p>
                               </div>
                             </div>
 
@@ -1140,28 +1167,21 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
                                 )}
                               </div>
 
-                              <div className="flex items-center gap-1.5">
-                                <button
-                                  type="button"
-                                  onClick={() => handleSkipCandidate(candidate)}
-                                  className="px-2 py-1 text-[10px] font-semibold text-muted-foreground hover:text-foreground rounded-lg border border-border hover:bg-muted cursor-pointer"
-                                >
-                                  Skip
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={isTriggering}
-                                  onClick={() => handleTriggerCandidateWebhook(candidate)}
-                                  className="flex items-center gap-1 px-3 py-1 bg-primary hover:bg-primary/90 text-primary-foreground rounded-lg text-xs font-bold shadow-2xs transition-all disabled:opacity-50 cursor-pointer"
-                                >
-                                  {isTriggering ? (
-                                    <RefreshCw className="w-3 h-3 animate-spin" />
-                                  ) : (
-                                    <Zap className="w-3 h-3" />
-                                  )}
-                                  <span>Trigger Now</span>
-                                </button>
-                              </div>
+                              {/* Manual Send Data Button */}
+                              <button
+                                type="button"
+                                disabled={isTriggering}
+                                onClick={() => handleTriggerCandidateWebhook(candidate)}
+                                className="flex items-center gap-1.5 px-3 py-1.5 bg-primary hover:bg-primary/90 text-primary-foreground rounded-lg text-xs font-bold shadow-2xs transition-all disabled:opacity-50 cursor-pointer"
+                                title="Send unified conversation history & lead context to follow-up agent"
+                              >
+                                {isTriggering ? (
+                                  <RefreshCw className="w-3 h-3 animate-spin" />
+                                ) : (
+                                  <Zap className="w-3 h-3" />
+                                )}
+                                <span>Send Data to Webhook</span>
+                              </button>
                             </div>
                           </div>
                         );
@@ -1170,31 +1190,31 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
                   )}
                 </div>
 
-                {/* 2. DISPATCHED ACTIVITY FEED */}
+                {/* 2. DISPATCHED ACTION HISTORY */}
                 <div className="glass-panel border border-border rounded-2xl p-5 shadow-xs space-y-4">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div>
                       <div className="flex items-center gap-2">
                         <Activity className="w-4 h-4 text-violet" />
-                        <h2 className="text-sm font-bold text-foreground">Dispatched Re-Engagement Activity</h2>
+                        <h2 className="text-sm font-bold text-foreground">Follow-up Action History</h2>
                         <span className="px-2 py-0.5 text-[10px] font-bold rounded-full bg-violet/10 text-violet border border-violet/20">
-                          {filteredLogs.length} Events
+                          {filteredHistory.length} Actions
                         </span>
                       </div>
                       <p className="text-xs text-muted-foreground mt-0.5">
-                        Real-time audit log of multi-step sequence triggers and automated WhatsApp re-engagements.
+                        Historical follow-up actions recorded with reasons and internal notes.
                       </p>
                     </div>
 
-                    {/* Search & Status Filters */}
+                    {/* Search & Action Filters */}
                     <div className="flex items-center gap-2.5 flex-wrap">
                       <div className="relative w-48">
                         <Search className="absolute left-2.5 top-2 w-3 h-3 text-muted-foreground" />
                         <input
                           type="text"
-                          placeholder="Search logs..."
-                          value={logsSearch}
-                          onChange={(e) => setLogsSearch(e.target.value)}
+                          placeholder="Search action logs..."
+                          value={historySearch}
+                          onChange={(e) => setHistorySearch(e.target.value)}
                           className="w-full pl-7.5 pr-2.5 py-1 bg-card/70 border border-border rounded-lg text-xs text-foreground placeholder:text-muted-foreground focus:outline-hidden focus:ring-1 focus:ring-primary"
                         />
                       </div>
@@ -1202,17 +1222,17 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
                       <div className="flex items-center gap-1 bg-muted/40 p-0.5 rounded-lg border border-border text-xs">
                         {[
                           { id: 'all' as const, label: 'All' },
-                          { id: 'replied' as const, label: 'Replied' },
-                          { id: 'read' as const, label: 'Read' },
-                          { id: 'dispatched' as const, label: 'Dispatched' },
+                          { id: 'template' as const, label: 'Templates' },
+                          { id: 'call' as const, label: 'Scheduled Calls' },
+                          { id: 'none' as const, label: 'Dormant' },
                         ].map(s => (
                           <button
                             key={s.id}
                             type="button"
-                            onClick={() => setLogsStatusFilter(s.id)}
+                            onClick={() => setHistoryFilter(s.id)}
                             className={cn(
-                              "px-2 py-0.5 rounded-md font-semibold text-[11px] transition-all cursor-pointer",
-                              logsStatusFilter === s.id
+                              "px-2.5 py-0.5 rounded-md font-semibold text-[11px] transition-all cursor-pointer",
+                              historyFilter === s.id
                                 ? "bg-card text-foreground shadow-2xs font-bold"
                                 : "text-muted-foreground hover:text-foreground"
                             )}
@@ -1224,112 +1244,86 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
                     </div>
                   </div>
 
-                  {/* Logs Table */}
-                  <div className="overflow-x-auto rounded-xl border border-border">
-                    <table className="w-full text-left text-xs border-collapse">
-                      <thead>
-                        <tr className="border-b border-border bg-muted/30 text-muted-foreground font-semibold">
-                          <th className="py-2.5 px-4">Contact / Recipient</th>
-                          <th className="py-2.5 px-3">Sequence Trigger</th>
-                          <th className="py-2.5 px-3">Step & Interval</th>
-                          <th className="py-2.5 px-3">Template / Outcome</th>
-                          <th className="py-2.5 px-3">Status</th>
-                          <th className="py-2.5 px-3">Dispatched Time</th>
-                          <th className="py-2.5 px-4 text-right">Actions</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-border/60">
-                        {filteredLogs.length === 0 ? (
-                          <tr>
-                            <td colSpan={7} className="py-8 text-center text-xs text-muted-foreground">
-                              No dispatched activity logs match the selected filter.
-                            </td>
-                          </tr>
-                        ) : (
-                          filteredLogs.map(log => {
-                            const anchorMeta = getAnchorMeta(log.anchor_type);
-                            let formattedDate = log.dispatched_at;
-                            try {
-                              formattedDate = new Date(log.dispatched_at).toLocaleString('en-IN', {
-                                month: 'short',
-                                day: 'numeric',
-                                hour: '2-digit',
-                                minute: '2-digit',
-                                hour12: true,
-                              });
-                            } catch {}
+                  {/* Action Cards Grid */}
+                  {filteredHistory.length === 0 ? (
+                    <div className="p-8 text-center text-xs text-muted-foreground border border-dashed border-border rounded-xl bg-card/40">
+                      No follow-up action logs match the selected filter.
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                      {filteredHistory.map(act => {
+                        let dateStr = act.timestamp;
+                        try {
+                          dateStr = new Date(act.timestamp).toLocaleString('en-IN', {
+                            month: 'short',
+                            day: 'numeric',
+                            hour: '2-digit',
+                            minute: '2-digit',
+                            hour12: true,
+                          });
+                        } catch {}
 
-                            return (
-                              <tr key={log.id} className="hover:bg-muted/20 transition-colors">
-                                <td className="py-3 px-4 font-semibold text-foreground">
-                                  <div className="flex flex-col">
-                                    <span className="font-bold text-foreground">{log.contact_name}</span>
-                                    <span className="text-[11px] text-muted-foreground font-mono">{formatPhoneNumber(log.phone_number)}</span>
-                                  </div>
-                                </td>
-                                <td className="py-3 px-3">
-                                  <span className={cn("inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold border", anchorMeta.badgeClass)}>
-                                    {anchorMeta.icon}
-                                    <span>{anchorMeta.title}</span>
-                                  </span>
-                                </td>
-                                <td className="py-3 px-3">
-                                  <div className="flex flex-col">
-                                    <span className="font-semibold text-foreground">Step {log.step_number}</span>
-                                    <span className="text-[10px] text-muted-foreground">{log.elapsed_text}</span>
-                                  </div>
-                                </td>
-                                <td className="py-3 px-3 max-w-xs truncate">
-                                  <div className="flex flex-col">
-                                    <span className="font-mono text-[11px] text-primary truncate">
-                                      {log.template_sent || 'Dynamic AI Response'}
-                                    </span>
-                                    {log.response_summary && (
-                                      <span className="text-[10px] text-muted-foreground truncate" title={log.response_summary}>
-                                        {log.response_summary}
-                                      </span>
-                                    )}
-                                  </div>
-                                </td>
-                                <td className="py-3 px-3">
-                                  {getStatusBadge(log.status)}
-                                </td>
-                                <td className="py-3 px-3 text-muted-foreground text-[11px] whitespace-nowrap">
-                                  {formattedDate}
-                                </td>
-                                <td className="py-3 px-4 text-right">
-                                  <div className="flex items-center justify-end gap-1.5">
-                                    {log.contact_id && (
-                                      <button
-                                        type="button"
-                                        onClick={() => onOpenChat(log.contact_id!)}
-                                        className="flex items-center gap-1 px-2 py-1 rounded-lg bg-primary/10 hover:bg-primary/20 text-primary border border-primary/30 text-[11px] font-semibold transition-colors cursor-pointer"
-                                        title="Open live chat"
-                                      >
-                                        <MessageSquare className="w-3 h-3" />
-                                        <span>Chat</span>
-                                      </button>
-                                    )}
-                                    {log.lead_id && (
-                                      <button
-                                        type="button"
-                                        onClick={() => onOpenLead(log.lead_id!)}
-                                        className="flex items-center gap-1 px-2 py-1 rounded-lg bg-card hover:bg-muted text-muted-foreground hover:text-foreground border border-border text-[11px] font-medium transition-colors cursor-pointer"
-                                        title="View CRM lead"
-                                      >
-                                        <ExternalLink className="w-3 h-3" />
-                                        <span>Lead</span>
-                                      </button>
-                                    )}
-                                  </div>
-                                </td>
-                              </tr>
-                            );
-                          })
-                        )}
-                      </tbody>
-                    </table>
-                  </div>
+                        return (
+                          <div
+                            key={act.id}
+                            className="glass-panel border border-border rounded-xl p-4 shadow-2xs space-y-3 transition-all hover:border-primary/40 text-foreground"
+                          >
+                            {/* Card Header: Contact info & timestamp */}
+                            <div className="flex items-start justify-between gap-2">
+                              <div>
+                                <h4 className="text-xs font-bold text-foreground">{act.contact_name}</h4>
+                                <p className="text-[11px] text-muted-foreground font-mono">{formatPhoneNumber(act.phone_number)}</p>
+                              </div>
+                              <span className="text-[10px] text-muted-foreground shrink-0">{dateStr}</span>
+                            </div>
+
+                            {/* Action Type Badge */}
+                            <div>
+                              {getActionBadge(act.follow_up_type, act.template_name, act.call_time)}
+                            </div>
+
+                            {/* Call Agenda if Call */}
+                            {act.follow_up_type === 'call' && act.call_agenda && (
+                              <div className="p-2 rounded-lg bg-card/70 border border-border text-[11px]">
+                                <span className="font-semibold text-foreground block text-[10px] uppercase tracking-wider text-muted-foreground">Call Agenda</span>
+                                <p className="text-foreground mt-0.5">{act.call_agenda}</p>
+                              </div>
+                            )}
+
+                            {/* Reason & Internal Note */}
+                            <div className="space-y-2 text-[11px]">
+                              {act.reason && (
+                                <div className="p-2 rounded-lg bg-primary/5 border border-primary/15">
+                                  <span className="font-bold text-primary block text-[10px] uppercase tracking-wider">Agent Reason:</span>
+                                  <p className="text-foreground mt-0.5">{act.reason}</p>
+                                </div>
+                              )}
+                              {act.internal_note && (
+                                <div className="p-2 rounded-lg bg-card/60 border border-border">
+                                  <span className="font-semibold text-muted-foreground block text-[10px] uppercase tracking-wider">Internal Note:</span>
+                                  <p className="text-muted-foreground mt-0.5">{act.internal_note}</p>
+                                </div>
+                              )}
+                            </div>
+
+                            {/* Footer links */}
+                            <div className="flex items-center justify-end gap-1.5 pt-2 border-t border-border">
+                              {act.lead_id && (
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenLead(act.lead_id)}
+                                  className="flex items-center gap-1 px-2 py-1 rounded-lg bg-card hover:bg-muted text-muted-foreground hover:text-foreground border border-border text-[11px] font-medium transition-colors cursor-pointer"
+                                >
+                                  <ExternalLink className="w-3 h-3" />
+                                  <span>View Lead</span>
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
 
               </div>
@@ -1586,7 +1580,7 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
         )}
 
         {/* ========================================================================= */}
-        {/* TAB 2: SEQUENCES & TRIGGERS SETUP */}
+        {/* TAB 2: SETTINGS & WEBHOOK API */}
         {/* ========================================================================= */}
         {activeTab === 'setup' && (
           <div className="space-y-6 max-w-5xl mx-auto">
@@ -1600,7 +1594,7 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
                     <h2 className="text-base font-bold text-foreground">Follow-up Webhook Destination</h2>
                   </div>
                   <p className="text-xs text-muted-foreground">
-                    Our platform forwards complete lead profile context, conversation transcripts, and call summaries to this endpoint when follow-ups are due.
+                    Whenever a lead hits 24 hours of inactivity or when triggered manually, our system POSTs unified conversation history, call logs, and previous follow-ups to this endpoint.
                   </p>
                 </div>
 
@@ -1643,7 +1637,7 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
                     ) : (
                       <Send className="w-3.5 h-3.5 text-primary" />
                     )}
-                    <span>Send Test Webhook</span>
+                    <span>Test Webhook</span>
                   </button>
 
                   <button
@@ -1659,163 +1653,59 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
               </div>
             </div>
 
-            {/* 2. Visual Sequence Builder (The 3 Anchors) */}
-            <div className="space-y-4">
-              <div className="flex items-center justify-between">
-                <div>
-                  <h2 className="text-sm font-bold text-foreground">Multi-Step Interval Sequences</h2>
-                  <p className="text-xs text-muted-foreground">
-                    Customize the multi-step triggers for each anchor. When an interval passes, your webhook receives the complete contact context.
-                  </p>
+            {/* 2. Inactivity Window Settings Card */}
+            <div className="glass-panel border border-border rounded-2xl p-6 shadow-xs space-y-4">
+              <div className="flex items-center gap-2">
+                <Clock className="w-4 h-4 text-violet" />
+                <h3 className="text-sm font-bold text-foreground">Rolling Inactivity Window</h3>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                Set how many hours of silence across WhatsApp (both customer &amp; business replies) and phone calls must elapse before a lead is considered inactive and queued for re-engagement.
+              </p>
+
+              <div className="flex items-center gap-3 max-w-xs">
+                <div className="flex items-center gap-2 bg-card border border-border rounded-xl px-3 py-2 flex-1">
+                  <input
+                    type="number"
+                    min="1"
+                    max="168"
+                    value={followupSettings.inactivity_hours || 24}
+                    onChange={(e) => setFollowupSettings(prev => ({
+                      ...prev,
+                      inactivity_hours: Math.max(1, parseInt(e.target.value) || 24)
+                    }))}
+                    className="w-16 bg-transparent text-sm font-bold text-foreground text-center focus:outline-hidden"
+                  />
+                  <span className="text-xs text-muted-foreground font-semibold">Hours of Inactivity</span>
                 </div>
+                <button
+                  type="button"
+                  onClick={handleSaveSettings}
+                  className="px-4 py-2 bg-primary text-primary-foreground text-xs font-bold rounded-xl shadow-2xs hover:bg-primary/90 transition-colors cursor-pointer"
+                >
+                  Save
+                </button>
               </div>
 
-              {/* Anchor Cards */}
-              <div className="space-y-4">
-                {followupSettings.sequences.map((sequence) => {
-                  const anchorMeta = getAnchorMeta(sequence.anchor_type);
-
-                  return (
-                    <div
-                      key={sequence.id}
-                      className={cn(
-                        "glass-panel border rounded-2xl p-5 shadow-xs transition-all space-y-4",
-                        sequence.is_enabled ? "border-border bg-card/60" : "border-border/60 bg-muted/20 opacity-70"
-                      )}
-                    >
-                      {/* Sequence Card Header */}
-                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-border">
-                        <div className="flex items-start sm:items-center gap-3">
-                          <div className={cn("p-2 rounded-xl border", anchorMeta.badgeClass)}>
-                            {anchorMeta.icon}
-                          </div>
-                          <div>
-                            <div className="flex items-center gap-2">
-                              <h3 className="text-sm font-bold text-foreground">{sequence.name}</h3>
-                              <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-muted text-muted-foreground border border-border">
-                                {sequence.steps.length} Steps
-                              </span>
-                            </div>
-                            <p className="text-xs text-muted-foreground mt-0.5">{sequence.description}</p>
-                          </div>
-                        </div>
-
-                        {/* Sequence Enable Toggle */}
-                        <label className="flex items-center gap-2.5 cursor-pointer shrink-0">
-                          <span className="text-xs font-medium text-muted-foreground">
-                            {sequence.is_enabled ? 'Active' : 'Disabled'}
-                          </span>
-                          <input
-                            type="checkbox"
-                            checked={sequence.is_enabled}
-                            onChange={() => handleToggleSequence(sequence.id)}
-                            className="sr-only peer"
-                          />
-                          <div className="w-9 h-5 bg-muted peer-focus:outline-hidden rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-border after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-primary"></div>
-                        </label>
-                      </div>
-
-                      {/* Step Rows */}
-                      <div className="space-y-2.5">
-                        {sequence.steps.map((step, idx) => (
-                          <div
-                            key={step.id}
-                            className="flex flex-col sm:flex-row sm:items-center gap-3 p-3 rounded-xl bg-card/80 border border-border shadow-2xs"
-                          >
-                            {/* Step Badge */}
-                            <div className="flex items-center gap-2 shrink-0">
-                              <span className="w-7 h-7 rounded-lg bg-primary/10 border border-primary/25 text-primary text-xs font-bold flex items-center justify-center">
-                                {idx + 1}
-                              </span>
-                              <span className="text-xs font-semibold text-foreground sm:hidden">
-                                Step {idx + 1}
-                              </span>
-                            </div>
-
-                            {/* Step Label / Purpose */}
-                            <div className="flex-1 min-w-0">
-                              <input
-                                type="text"
-                                value={step.label || ''}
-                                onChange={(e) => handleUpdateStep(sequence.id, step.id, 'label', e.target.value)}
-                                placeholder="e.g. Post-Call Check-in, Brochure Follow-up..."
-                                className="w-full px-3 py-1.5 bg-background border border-border rounded-lg text-xs text-foreground placeholder:text-muted-foreground focus:outline-hidden focus:ring-1 focus:ring-primary"
-                              />
-                            </div>
-
-                            {/* Interval Value & CustomSelect Unit */}
-                            <div className="flex items-center gap-2 shrink-0">
-                              <div className="flex items-center gap-1.5 bg-background border border-border rounded-lg px-2.5 py-1">
-                                <span className="text-xs text-muted-foreground">After</span>
-                                <input
-                                  type="number"
-                                  min="1"
-                                  max="365"
-                                  value={step.interval_value}
-                                  onChange={(e) => handleUpdateStep(sequence.id, step.id, 'interval_value', Math.max(1, parseInt(e.target.value) || 1))}
-                                  className="w-12 bg-transparent text-xs font-bold text-foreground text-center focus:outline-hidden"
-                                />
-                              </div>
-
-                              {/* CustomSelect strictly adhering to design rules (No native <select>) */}
-                              <div className="w-28">
-                                <CustomSelect
-                                  value={step.interval_unit}
-                                  onChange={(val) => handleUpdateStep(sequence.id, step.id, 'interval_unit', val as 'hours' | 'days')}
-                                  options={[
-                                    { value: 'hours', label: 'Hours' },
-                                    { value: 'days', label: 'Days' },
-                                  ]}
-                                />
-                              </div>
-
-                              {/* Delete Step Button */}
-                              {sequence.steps.length > 1 && (
-                                <button
-                                  type="button"
-                                  onClick={() => handleDeleteStep(sequence.id, step.id)}
-                                  className="p-1.5 text-muted-foreground hover:text-destructive hover:bg-destructive/10 rounded-lg transition-colors cursor-pointer"
-                                  title="Delete step"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
-                              )}
-                            </div>
-                          </div>
-                        ))}
-
-                        {/* Add Step Button */}
-                        <div className="pt-1 flex items-center justify-between">
-                          <button
-                            type="button"
-                            onClick={() => handleAddStep(sequence.id)}
-                            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-dashed border-border hover:border-primary text-muted-foreground hover:text-primary text-xs font-semibold transition-colors cursor-pointer"
-                          >
-                            <Plus className="w-3.5 h-3.5" />
-                            <span>Add Next Interval Step</span>
-                          </button>
-
-                          <span className="text-[11px] text-muted-foreground">
-                            {sequence.steps.length} sequential intervals configured
-                          </span>
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })}
+              {/* Informational Callout */}
+              <div className="p-3.5 rounded-xl bg-muted/40 border border-border text-xs space-y-1">
+                <p className="font-semibold text-foreground">How the Rolling Reset works:</p>
+                <p className="text-muted-foreground text-[11px] leading-relaxed">
+                  Whenever a customer replies, an agent writes a manual message, an automated WhatsApp template is dispatched, or an ElevenLabs voice call is initiated, the 24-hour inactivity timer resets immediately from that timestamp.
+                </p>
               </div>
             </div>
 
-            {/* 3. Live Webhook Payload Preview (n8n Integration) */}
+            {/* 3. Outbound Webhook Payload Schema */}
             <div className="glass-panel border border-border rounded-2xl p-6 shadow-xs space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="space-y-1">
                   <div className="flex items-center gap-2">
-                    <Bot className="w-4 h-4 text-violet" />
-                    <h3 className="text-sm font-bold text-foreground">Live Webhook Payload Preview (Sent to n8n)</h3>
+                    <Bot className="w-4 h-4 text-primary" />
+                    <h3 className="text-sm font-bold text-foreground">Outbound Payload Sent to Follow-up Agent</h3>
                   </div>
                   <p className="text-xs text-muted-foreground">
-                    This JSON structure is dispatched automatically. Notice that <strong>all_conversation</strong> and <strong>call_history</strong> are formatted text strings ready for your n8n LLM node.
+                    Sent as a single JSON payload. Notice that <strong>conversation_history</strong>, <strong>call_history</strong>, and <strong>previous_followups</strong> are single plain-text string variables formatted with timestamps, ready to be injected into LLM prompt contexts.
                   </p>
                 </div>
 
@@ -1824,33 +1714,30 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
                   onClick={() => handleCopySamplePayload(JSON.stringify({
                     event: "followup_trigger_due",
                     timestamp: new Date().toISOString(),
+                    phone_number: "919876543210",
                     trigger: {
-                      anchor_type: "preferred_call_time",
-                      step_number: 1,
-                      elapsed_text: "24 Hours",
-                      description: "Follow-up triggered based on preferred_call_time (24 Hours)"
+                      condition: "24h_inactivity",
+                      hours_inactive: 24,
+                      description: "Follow-up triggered: 24 hours of inactivity across all channels"
                     },
                     contact: {
-                      id: "1a2b3c-4d5e",
                       name: "Lead Name",
                       phone_number: "919876543210"
                     },
                     lead: {
-                      id: "9z8y7x-6w5v",
-                      title: "Lead Name - Luxury Villa Plots",
-                      stage: "Site Visit Scheduled",
+                      stage: "Call Completed",
                       budget: "₹1.2 Cr",
                       configuration: "Villa Plot",
-                      preferred_call_time: "2026-09-20T14:30:00+05:30",
+                      preferred_call_time: "2026-09-26T14:30:00+05:30",
                       custom_variables: {
                         preferred_location: "Prime Belt"
                       }
                     },
-                    all_conversation: "[Sep 20, 10:30 AM] Customer: Hi, please share the project brochure.\n[Sep 20, 10:32 AM] Template (livmore_brochure_invite): Thank you for your interest in Livmore Realtors! Here is the latest project brochure.\n[Sep 20, 11:15 AM] Customer: What are the payment schemes available?\n[Sep 20, 11:20 AM] AI Agent / Team: We have construction-linked and flexible milestone plans.",
-                    call_history: "Call 1 (Sep 20, 2026, 04:00 PM): Status: completed | Duration: 58s\nSummary: AI agent answered query regarding plot plans and pricing. Client requested callback on Saturday for site visit booking.",
-                    has_calls: true
+                    conversation_history: "[Sep 24, 2026, 10:30 AM] Customer: Hi, please share the project brochure.\n[Sep 24, 2026, 10:32 AM] Business (Template: livmore_brochure_invite): Thank you for your interest! Here is the latest brochure.\n[Sep 24, 2026, 11:15 AM] Customer: What are the payment schemes available?\n[Sep 24, 2026, 11:20 AM] Business: We have construction-linked and flexible milestone plans.",
+                    call_history: "Call 1 (Sep 24, 2026, 04:00 PM): Status: completed | Duration: 58s\nSummary: AI agent answered query regarding plot plans and pricing. Client requested callback on Saturday for site visit booking.",
+                    previous_followups: "No previous follow-up recorded yet."
                   }, null, 2))}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-border bg-card hover:bg-muted text-xs font-semibold text-foreground transition-colors cursor-pointer"
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-border bg-card hover:bg-muted text-xs font-semibold text-foreground transition-colors cursor-pointer shrink-0"
                 >
                   {copiedPayload ? (
                     <>
@@ -1860,42 +1747,95 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
                   ) : (
                     <>
                       <Copy className="w-3.5 h-3.5" />
-                      <span>Copy Payload Schema</span>
+                      <span>Copy Outbound JSON</span>
                     </>
                   )}
                 </button>
               </div>
 
               {/* JSON Code Box */}
-              <div className="p-4 rounded-xl bg-card/90 border border-border font-mono text-[11px] text-foreground/90 overflow-x-auto leading-relaxed shadow-inner max-h-96 overflow-y-auto">
+              <div className="p-4 rounded-xl bg-card/90 border border-border font-mono text-[11px] text-foreground/90 overflow-x-auto leading-relaxed shadow-inner max-h-80 overflow-y-auto">
                 <pre>{JSON.stringify({
                   event: "followup_trigger_due",
                   timestamp: new Date().toISOString(),
+                  phone_number: "919876543210",
                   trigger: {
-                    anchor_type: "preferred_call_time",
-                    step_number: 1,
-                    elapsed_text: "24 Hours",
-                    description: "Follow-up triggered based on preferred_call_time (24 Hours)"
+                    condition: "24h_inactivity",
+                    hours_inactive: 24,
+                    description: "Follow-up triggered: 24 hours of inactivity across all channels"
                   },
                   contact: {
-                    id: "1a2b3c-4d5e-6f7g-8h9i",
                     name: "Lead Name",
                     phone_number: "919876543210"
                   },
                   lead: {
-                    id: "9z8y7x-6w5v-4u3t-2s1r",
-                    title: "Lead Name - Luxury Villa Plots",
-                    stage: "Site Visit Scheduled",
+                    stage: "Call Completed",
                     budget: "₹1.2 Cr",
                     configuration: "Villa Plot",
-                    preferred_call_time: "2026-09-20T14:30:00+05:30",
+                    preferred_call_time: "2026-09-26T14:30:00+05:30",
                     custom_variables: {
                       preferred_location: "Prime Belt"
                     }
                   },
-                  all_conversation: "[Sep 20, 10:30 AM] Customer: Hi, please share the project brochure.\n[Sep 20, 10:32 AM] Template (livmore_brochure_invite): Thank you for your interest in Livmore Realtors! Here is the latest project brochure.\n[Sep 20, 11:15 AM] Customer: What are the payment schemes available?\n[Sep 20, 11:20 AM] AI Agent / Team: We have construction-linked and flexible milestone plans.",
-                  call_history: "Call 1 (Sep 20, 2026, 04:00 PM): Status: completed | Duration: 58s\nSummary: AI agent answered query regarding plot plans and pricing. Client requested callback on Saturday for site visit booking.",
-                  has_calls: true
+                  conversation_history: "[Sep 24, 2026, 10:30 AM] Customer: Hi, please share the project brochure.\n[Sep 24, 2026, 10:32 AM] Business (Template: livmore_brochure_invite): Thank you for your interest! Here is the latest brochure.\n[Sep 24, 2026, 11:15 AM] Customer: What are the payment schemes available?\n[Sep 24, 2026, 11:20 AM] Business: We have construction-linked and flexible milestone plans.",
+                  call_history: "Call 1 (Sep 24, 2026, 04:00 PM): Status: completed | Duration: 58s\nSummary: AI agent answered query regarding plot plans and pricing. Client requested callback on Saturday for site visit booking.",
+                  previous_followups: "No previous follow-up recorded yet."
+                }, null, 2)}</pre>
+              </div>
+            </div>
+
+            {/* 4. Inbound Follow-up Action Schema */}
+            <div className="glass-panel border border-border rounded-2xl p-6 shadow-xs space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2">
+                    <Sparkles className="w-4 h-4 text-violet" />
+                    <h3 className="text-sm font-bold text-foreground">Inbound Action Execution (POST /functions/v1/automation-api)</h3>
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    When your external AI agent decides what to do, it POSTs back to our platform. It can send a <strong>template</strong>, schedule an AI <strong>call</strong>, or move the lead to <strong>none</strong> (dormant).
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => handleCopyActionPayload(JSON.stringify({
+                    action: "process_followup_action",
+                    phone_number: "919876543210",
+                    follow_up_type: "call",
+                    template_name: "livmore_brochure_invite",
+                    call_time: "2026-09-26T11:00:00+05:30",
+                    call_agenda: "Discuss villa plot unit plans and schedule weekend site visit",
+                    reason: "Customer showed high interest in brochure but went silent for 24h",
+                    internal_note: "Scheduled automated ElevenLabs AI callback to confirm site visit"
+                  }, null, 2))}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-border bg-card hover:bg-muted text-xs font-semibold text-foreground transition-colors cursor-pointer shrink-0"
+                >
+                  {copiedActionPayload ? (
+                    <>
+                      <Check className="w-3.5 h-3.5 text-primary" />
+                      <span className="text-primary font-bold">Copied!</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>Copy Inbound Action Schema</span>
+                    </>
+                  )}
+                </button>
+              </div>
+
+              {/* JSON Code Box */}
+              <div className="p-4 rounded-xl bg-card/90 border border-border font-mono text-[11px] text-foreground/90 overflow-x-auto leading-relaxed shadow-inner max-h-80 overflow-y-auto">
+                <pre>{JSON.stringify({
+                  action: "process_followup_action",
+                  phone_number: "919876543210",
+                  follow_up_type: "call", // "template" | "call" | "none"
+                  template_name: "livmore_brochure_invite", // Required if follow_up_type is "template"
+                  call_time: "2026-09-26T11:00:00+05:30",  // Mapped to preferred_call_time & call_status="pending"
+                  call_agenda: "Discuss villa plot unit plans and schedule weekend site visit",
+                  reason: "Customer showed high interest in brochure but went silent for 24h",
+                  internal_note: "Scheduled automated ElevenLabs AI callback to confirm site visit"
                 }, null, 2)}</pre>
               </div>
 
@@ -1903,10 +1843,13 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
               <div className="p-3.5 rounded-xl bg-primary/10 border border-primary/25 text-xs text-foreground flex items-start gap-3">
                 <Sparkles className="w-4 h-4 text-primary shrink-0 mt-0.5" />
                 <div className="space-y-1">
-                  <p className="font-bold text-primary">How n8n completes the return loop:</p>
-                  <p className="text-muted-foreground text-[11px] leading-relaxed">
-                    Once your n8n workflow parses this payload, your AI Agent decides which approved WhatsApp template best suits the customer. n8n then makes an inbound call to <code>POST /functions/v1/automation-api</code> with <code>action: "send_template"</code>. The platform automatically attaches the template's pre-approved media file (PDF/Image) and interactive buttons!
-                  </p>
+                  <p className="font-bold text-primary">Automatic Actions Handled by Platform:</p>
+                  <ul className="text-muted-foreground text-[11px] list-disc list-inside space-y-0.5 leading-relaxed">
+                    <li><strong>template</strong>: Dispatches template message via Meta Cloud API, resets the 24h rolling clock, and logs reason &amp; note in CRM.</li>
+                    <li><strong>call</strong>: Sets <code>preferred_call_time</code> to <code>call_time</code>, updates <code>call_status = 'pending'</code>, creates calendar task in <code>crm_tasks</code>, and injects <code>call_agenda</code> for ElevenLabs!</li>
+                    <li><strong>none</strong>: Automatically moves the lead stage to <em>Dormant</em> with internal audit note.</li>
+                    <li><strong>Continuous Memory</strong>: All previous rounds are automatically logged and provided in <code>previous_followups</code> on future runs!</li>
+                  </ul>
                 </div>
               </div>
             </div>
@@ -1983,12 +1926,12 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
 
               <div>
                 <label className="text-xs font-semibold text-foreground mb-1 block">
-                  Due Date & Time
+                  Due Date &amp; Time
                 </label>
                 <DateTimePicker
                   value={newTaskDateTime}
                   onChange={setNewTaskDateTime}
-                  placeholder="Pick date & exact custom time (e.g. 10:14 AM)..."
+                  placeholder="Pick date &amp; exact custom time (e.g. 10:14 AM)..."
                   placement="top"
                 />
               </div>
