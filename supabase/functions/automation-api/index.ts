@@ -975,6 +975,75 @@ Deno.serve(async (req: Request) => {
         // B. Body Component with dynamic variable tokens
         let rawVars = body.variables || body.params || body.parameters || null;
 
+        const isBlankValue = (val: unknown): boolean => {
+          if (val === null || val === undefined) return true;
+          const str = String(val).trim();
+          if (!str) return true;
+          return ["n/a", "none", "null", "undefined", "not specified", "-", "nil"].includes(str.toLowerCase());
+        };
+
+        const resolveVariableWithFallback = (
+          mappedField: string | undefined,
+          fallback: string | undefined,
+          slotId: string,
+          lead: any,
+          contact: any,
+          phone: string
+        ): string => {
+          const fb = (fallback || "").trim();
+
+          if (mappedField?.startsWith("static:")) {
+            return mappedField.slice(7);
+          }
+
+          const rawName = contact?.name || lead?.title || "";
+          const nameParts = rawName.trim().split(/\s+/).filter(Boolean);
+          const firstName = nameParts[0] || "";
+          const lastName = nameParts.length > 1 ? nameParts.slice(1).join(" ") : "";
+          const fullName = rawName || "";
+
+          let rawVal: string | null = null;
+          if (mappedField === "first_name") {
+            rawVal = firstName;
+          } else if (mappedField === "full_name") {
+            rawVal = fullName;
+          } else if (mappedField === "last_name") {
+            rawVal = lastName;
+          } else if (mappedField === "phone_number") {
+            rawVal = phone || contact?.phone_number || "";
+          } else if (mappedField === "budget") {
+            rawVal = lead?.budget || lead?.custom_variables?.budget || null;
+          } else if (mappedField === "configuration") {
+            rawVal = lead?.configuration || lead?.custom_variables?.configuration || null;
+          } else if (mappedField === "preferred_location") {
+            rawVal = lead?.preferred_location || lead?.custom_variables?.preferred_location || null;
+          } else if (mappedField === "preferred_call_time") {
+            rawVal = lead?.preferred_call_time || lead?.custom_variables?.preferred_call_time || null;
+          } else if (mappedField === "site_visit_time") {
+            rawVal = lead?.custom_variables?.site_visit_time || lead?.custom_variables?.site_visit_datetime || null;
+          } else if (mappedField === "stage") {
+            rawVal = lead?.stage?.name || lead?.custom_variables?.stage || null;
+          } else if (mappedField && lead?.custom_variables?.[mappedField]) {
+            rawVal = String(lead.custom_variables[mappedField]);
+          } else if (mappedField && lead?.[mappedField]) {
+            rawVal = String(lead[mappedField]);
+          }
+
+          if (!isBlankValue(rawVal)) {
+            return String(rawVal).trim();
+          }
+
+          if (fb) {
+            return fb;
+          }
+
+          if (slotId === "1") {
+            return firstName || "Customer";
+          }
+
+          return "-";
+        };
+
         // If caller didn't pass explicit variables, auto-resolve from lead & template_mappings
         if (!rawVars || (typeof rawVars === "object" && Object.keys(rawVars).length === 0)) {
           const last10 = cleanPhone.slice(-10);
@@ -988,50 +1057,30 @@ Deno.serve(async (req: Request) => {
           if (contactData) {
             const { data: lData } = await supabase
               .from("crm_leads")
-              .select("*")
+              .select("*, stage:crm_stages(*)")
               .eq("contact_id", contactData.id)
               .maybeSingle();
             leadData = lData;
           }
 
-          const rawName = contactData?.name || leadData?.title || "";
-          const nameParts = rawName.trim().split(/\s+/);
-          const firstName = nameParts[0] || "Customer";
-          const lastName = nameParts.length > 1 ? nameParts.slice(1).join(" ") : "";
-          const fullName = rawName || "Customer";
-
           const autoResolved: Record<string, string> = {};
           if (tplMapping?.variable_mappings && Object.keys(tplMapping.variable_mappings).length > 0) {
             const mappingObj = tplMapping.variable_mappings;
             const fallbackObj = tplMapping.fallback_values || {};
-            const keys = Object.keys(mappingObj).sort((a: string, b: string) => parseInt(a) - parseInt(b));
+            const keys = Object.keys(mappingObj).sort((a: string, b: string) => parseInt(a, 10) - parseInt(b, 10));
 
             for (const k of keys) {
-              const mappedField = mappingObj[k];
-              const fb = fallbackObj[k] || (k === "1" ? firstName : "");
-
-              if (mappedField?.startsWith("static:")) {
-                autoResolved[k] = mappedField.slice(7);
-              } else if (mappedField === "first_name") {
-                autoResolved[k] = firstName;
-              } else if (mappedField === "full_name") {
-                autoResolved[k] = fullName;
-              } else if (mappedField === "last_name") {
-                autoResolved[k] = lastName;
-              } else if (mappedField === "phone_number") {
-                autoResolved[k] = cleanPhone;
-              } else if (mappedField === "budget") {
-                autoResolved[k] = leadData?.budget || leadData?.custom_variables?.budget || fb;
-              } else if (mappedField === "configuration") {
-                autoResolved[k] = leadData?.configuration || leadData?.custom_variables?.configuration || fb;
-              } else if (mappedField && leadData?.custom_variables?.[mappedField]) {
-                autoResolved[k] = String(leadData.custom_variables[mappedField]);
-              } else {
-                autoResolved[k] = fb;
-              }
+              autoResolved[k] = resolveVariableWithFallback(
+                mappingObj[k],
+                fallbackObj[k],
+                k,
+                leadData,
+                contactData,
+                cleanPhone
+              );
             }
           } else {
-            autoResolved["1"] = firstName;
+            autoResolved["1"] = resolveVariableWithFallback("first_name", undefined, "1", leadData, contactData, cleanPhone);
           }
           rawVars = autoResolved;
         }
@@ -1039,8 +1088,20 @@ Deno.serve(async (req: Request) => {
         const paramList: Array<{ type: string; text: string }> = [];
 
         if (Array.isArray(rawVars)) {
-          rawVars.forEach((val) => {
-            paramList.push({ type: "text", text: String(val ?? "") });
+          rawVars.forEach((val, idx) => {
+            let textVal = String(val ?? "").trim();
+            const slotKey = String(idx + 1);
+            if (!textVal || isBlankValue(textVal)) {
+              const fb = tplMapping?.fallback_values?.[slotKey];
+              if (fb && String(fb).trim()) {
+                textVal = String(fb).trim();
+              } else if (slotKey === "1") {
+                textVal = "Customer";
+              } else {
+                textVal = "-";
+              }
+            }
+            paramList.push({ type: "text", text: textVal });
           });
         } else if (typeof rawVars === "object" && rawVars !== null) {
           const keys = Object.keys(rawVars).sort((a, b) => {
@@ -1050,7 +1111,18 @@ Deno.serve(async (req: Request) => {
             return a.localeCompare(b);
           });
           keys.forEach((k) => {
-            paramList.push({ type: "text", text: String(rawVars[k] ?? "") });
+            let textVal = String(rawVars[k] ?? "").trim();
+            if (!textVal || isBlankValue(textVal)) {
+              const fb = tplMapping?.fallback_values?.[k];
+              if (fb && String(fb).trim()) {
+                textVal = String(fb).trim();
+              } else if (k === "1") {
+                textVal = "Customer";
+              } else {
+                textVal = "-";
+              }
+            }
+            paramList.push({ type: "text", text: textVal });
           });
         }
 
@@ -1732,7 +1804,8 @@ Deno.serve(async (req: Request) => {
 
             // 3. Resolve Header Components (Image, Video, Document)
             const finalHeaderType = (body.header_type || tplMapping?.header_type || "NONE").toUpperCase();
-            const finalMediaUrl = body.header_media_url || body.media_url || tplMapping?.header_media_url || null;
+            const rawMediaUrl = body.header_media_url || body.media_url || tplMapping?.header_media_url || null;
+            const finalMediaUrl = (typeof rawMediaUrl === "string" && (rawMediaUrl.startsWith("http://") || rawMediaUrl.startsWith("https://"))) ? rawMediaUrl.trim() : null;
             const finalFilename = body.header_filename || body.filename || tplMapping?.header_filename || "Document.pdf";
 
             const components: Array<Record<string, unknown>> = [];
@@ -1750,39 +1823,65 @@ Deno.serve(async (req: Request) => {
             // 4. Resolve Body Parameters
             let rawVars = body.variables || body.params || body.parameters || null;
 
+            const isBlankVal = (val: unknown): boolean => {
+              if (val === null || val === undefined) return true;
+              const str = String(val).trim();
+              if (!str) return true;
+              return ["n/a", "none", "null", "undefined", "not specified", "-", "nil"].includes(str.toLowerCase());
+            };
+
             if (!rawVars || (typeof rawVars === "object" && Object.keys(rawVars).length === 0)) {
               const autoResolved: Record<string, string> = {};
               if (tplMapping?.variable_mappings && Object.keys(tplMapping.variable_mappings).length > 0) {
                 const mappingObj = tplMapping.variable_mappings;
                 const fallbackObj = tplMapping.fallback_values || {};
-                const keys = Object.keys(mappingObj).sort((a: string, b: string) => parseInt(a) - parseInt(b));
+                const keys = Object.keys(mappingObj).sort((a: string, b: string) => parseInt(a, 10) - parseInt(b, 10));
 
                 for (const k of keys) {
                   const mappedField = mappingObj[k];
-                  const fb = fallbackObj[k] || (k === "1" ? firstName : "");
+                  const fb = (fallbackObj[k] || "").trim();
 
+                  let rawVal: string | null = null;
                   if (mappedField?.startsWith("static:")) {
-                    autoResolved[k] = mappedField.slice(7);
+                    rawVal = mappedField.slice(7);
                   } else if (mappedField === "first_name") {
-                    autoResolved[k] = firstName;
+                    rawVal = firstName;
                   } else if (mappedField === "full_name") {
-                    autoResolved[k] = fullName;
+                    rawVal = fullName;
                   } else if (mappedField === "last_name") {
-                    autoResolved[k] = lastName;
+                    rawVal = lastName;
                   } else if (mappedField === "phone_number") {
-                    autoResolved[k] = String(contact.phone_number);
+                    rawVal = String(contact.phone_number);
                   } else if (mappedField === "budget") {
-                    autoResolved[k] = lead?.budget || lead?.custom_variables?.budget || fb;
+                    rawVal = lead?.budget || lead?.custom_variables?.budget || null;
                   } else if (mappedField === "configuration") {
-                    autoResolved[k] = lead?.configuration || lead?.custom_variables?.configuration || fb;
+                    rawVal = lead?.configuration || lead?.custom_variables?.configuration || null;
+                  } else if (mappedField === "preferred_location") {
+                    rawVal = lead?.preferred_location || lead?.custom_variables?.preferred_location || null;
+                  } else if (mappedField === "preferred_call_time") {
+                    rawVal = lead?.preferred_call_time || lead?.custom_variables?.preferred_call_time || null;
+                  } else if (mappedField === "site_visit_time") {
+                    rawVal = lead?.custom_variables?.site_visit_time || lead?.custom_variables?.site_visit_datetime || null;
+                  } else if (mappedField === "stage") {
+                    rawVal = lead?.stage?.name || lead?.custom_variables?.stage || null;
                   } else if (mappedField && lead?.custom_variables?.[mappedField]) {
-                    autoResolved[k] = String(lead.custom_variables[mappedField]);
-                  } else {
+                    rawVal = String(lead.custom_variables[mappedField]);
+                  } else if (mappedField && lead?.[mappedField]) {
+                    rawVal = String(lead[mappedField]);
+                  }
+
+                  if (!isBlankVal(rawVal)) {
+                    autoResolved[k] = String(rawVal).trim();
+                  } else if (fb) {
                     autoResolved[k] = fb;
+                  } else if (k === "1") {
+                    autoResolved[k] = firstName || "Customer";
+                  } else {
+                    autoResolved[k] = "-";
                   }
                 }
               } else {
-                autoResolved["1"] = firstName;
+                autoResolved["1"] = firstName || "Customer";
               }
               rawVars = autoResolved;
             }
@@ -1790,13 +1889,36 @@ Deno.serve(async (req: Request) => {
             const paramList: Array<{ type: string; text: string }> = [];
 
             if (Array.isArray(rawVars)) {
-              rawVars.forEach((val) => {
-                paramList.push({ type: "text", text: String(val ?? "") });
+              rawVars.forEach((val, idx) => {
+                let textVal = String(val ?? "").trim();
+                const slotKey = String(idx + 1);
+                if (!textVal || isBlankVal(textVal)) {
+                  const fb = tplMapping?.fallback_values?.[slotKey];
+                  if (fb && String(fb).trim()) {
+                    textVal = String(fb).trim();
+                  } else if (slotKey === "1") {
+                    textVal = "Customer";
+                  } else {
+                    textVal = "-";
+                  }
+                }
+                paramList.push({ type: "text", text: textVal });
               });
             } else if (typeof rawVars === "object" && rawVars !== null) {
-              const keys = Object.keys(rawVars).sort((a: string, b: string) => parseInt(a) - parseInt(b));
+              const keys = Object.keys(rawVars).sort((a: string, b: string) => parseInt(a, 10) - parseInt(b, 10));
               keys.forEach((k) => {
-                paramList.push({ type: "text", text: String(rawVars[k] ?? "") });
+                let textVal = String(rawVars[k] ?? "").trim();
+                if (!textVal || isBlankVal(textVal)) {
+                  const fb = tplMapping?.fallback_values?.[k];
+                  if (fb && String(fb).trim()) {
+                    textVal = String(fb).trim();
+                  } else if (k === "1") {
+                    textVal = "Customer";
+                  } else {
+                    textVal = "-";
+                  }
+                }
+                paramList.push({ type: "text", text: textVal });
               });
             }
 

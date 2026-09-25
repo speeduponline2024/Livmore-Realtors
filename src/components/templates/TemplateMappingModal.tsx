@@ -49,6 +49,7 @@ export const TemplateMappingModal: React.FC<TemplateMappingModalProps> = ({
   const [headerFilename, setHeaderFilename] = useState<string>('Document.pdf');
   const [variableMappings, setVariableMappings] = useState<Record<string, string>>({});
   const [fallbackValues, setFallbackValues] = useState<Record<string, string>>({});
+  const [previewMode, setPreviewMode] = useState<'standard' | 'empty_lead'>('standard');
   const [isMediaPickerOpen, setIsMediaPickerOpen] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [isUploadingMedia, setIsUploadingMedia] = useState(false);
@@ -183,13 +184,22 @@ export const TemplateMappingModal: React.FC<TemplateMappingModalProps> = ({
     return options;
   }, []);
 
-  // Live Simulated Preview
-  const previewBody = useMemo(() => {
-    if (!template) return '';
-    let res = template.body_text || '';
-    
-    // Sample lead context
-    const sampleLead: Record<string, string> = {
+  // Sample lead context based on previewMode
+  const sampleLead = useMemo<Record<string, string>>(() => {
+    if (previewMode === 'empty_lead') {
+      return {
+        first_name: '',
+        full_name: '',
+        last_name: '',
+        phone_number: '919876543210',
+        budget: '', // simulates empty budget on lead
+        configuration: '',
+        preferred_location: '',
+        preferred_call_time: '',
+        stage: '',
+      };
+    }
+    return {
       first_name: 'Rahul',
       full_name: 'Rahul Sharma',
       last_name: 'Sharma',
@@ -200,22 +210,29 @@ export const TemplateMappingModal: React.FC<TemplateMappingModalProps> = ({
       preferred_call_time: 'Tomorrow, 04:00 PM',
       stage: 'Call Completed',
     };
+  }, [previewMode]);
+
+  // Live Simulated Preview
+  const previewBody = useMemo(() => {
+    if (!template) return '';
+    let res = template.body_text || '';
 
     detectedVariables.forEach(v => {
       const mappedKey = variableMappings[v.id];
       let val = '';
       if (mappedKey?.startsWith('static:')) {
         val = mappedKey.slice(7);
-      } else if (mappedKey && sampleLead[mappedKey]) {
+      } else if (mappedKey && sampleLead[mappedKey] && sampleLead[mappedKey].trim()) {
         val = sampleLead[mappedKey];
       } else {
-        val = fallbackValues[v.id] || `[${mappedKey || 'Unmapped'}]`;
+        // Fallback value is used when mapped lead field is empty or missing
+        val = fallbackValues[v.id] || (v.id === '1' ? 'Customer' : `[${mappedKey || 'Unmapped'}]`);
       }
       res = res.replaceAll(v.token, val);
     });
 
     return res;
-  }, [template, detectedVariables, variableMappings, fallbackValues]);
+  }, [template, detectedVariables, variableMappings, fallbackValues, sampleLead]);
 
   if (!isOpen || !template) return null;
 
@@ -533,6 +550,22 @@ export const TemplateMappingModal: React.FC<TemplateMappingModalProps> = ({
                           />
                         </div>
                       </div>
+
+                      {/* Resolution Helper Hint */}
+                      <div className="flex flex-wrap items-center justify-between text-[11px] bg-muted/40 p-2.5 rounded-xl border border-border/60 gap-2">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="text-muted-foreground shrink-0">When Lead Has {currentMappedVal ? currentMappedVal.replace(/_/g, ' ') : 'Data'}:</span>
+                          <span className="font-semibold text-foreground truncate">
+                            &quot;{sampleLead[currentMappedVal] || (currentMappedVal ? 'Sample Value' : 'Unmapped')}&quot;
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <span className="text-muted-foreground">When Lead Value is Empty:</span>
+                          <span className={`font-semibold px-2 py-0.5 rounded-md text-[10px] ${currentFallback.trim() ? 'bg-amber-500/10 text-amber-600 dark:text-amber-400 font-bold border border-amber-500/20' : 'bg-destructive/10 text-destructive border border-destructive/20'}`}>
+                            {currentFallback.trim() ? `Fallback: "${currentFallback.trim()}"` : '⚠️ No Fallback (Must Not Be Empty)'}
+                          </span>
+                        </div>
+                      </div>
                     </div>
                   );
                 })}
@@ -541,14 +574,42 @@ export const TemplateMappingModal: React.FC<TemplateMappingModalProps> = ({
           </div>
 
           {/* Section 3: Live Preview Box */}
-          <div className="space-y-2">
-            <div className="flex items-center gap-2">
-              <Eye className="w-4 h-4 text-primary" />
-              <h4 className="text-xs font-bold text-foreground">Live Message Preview (Sample Lead)</h4>
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Eye className="w-4 h-4 text-primary" />
+                <h4 className="text-xs font-bold text-foreground">Live Message Preview</h4>
+              </div>
+
+              {/* Mode Toggle */}
+              <div className="flex items-center bg-muted/60 p-0.5 rounded-lg border border-border text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setPreviewMode('standard')}
+                  className={`px-2.5 py-1 rounded-md font-medium transition-colors cursor-pointer ${previewMode === 'standard' ? 'bg-card text-foreground font-bold shadow-2xs' : 'text-muted-foreground hover:text-foreground'}`}
+                >
+                  Lead With Data
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPreviewMode('empty_lead')}
+                  className={`px-2.5 py-1 rounded-md font-medium transition-colors cursor-pointer ${previewMode === 'empty_lead' ? 'bg-card text-amber-600 dark:text-amber-400 font-bold shadow-2xs' : 'text-muted-foreground hover:text-foreground'}`}
+                  title="Simulates empty budget & missing fields to test your fallback values"
+                >
+                  Empty Lead (Test Fallbacks)
+                </button>
+              </div>
             </div>
+
             <div className="p-4 rounded-xl bg-card border border-border text-foreground font-sans text-xs whitespace-pre-wrap leading-relaxed shadow-inner">
               {previewBody}
             </div>
+
+            {previewMode === 'empty_lead' && (
+              <p className="text-[11px] text-amber-600 dark:text-amber-400 font-medium">
+                💡 Simulating a lead with no budget or profile details: every unpopulated field automatically displays its configured fallback value above.
+              </p>
+            )}
           </div>
 
         </div>

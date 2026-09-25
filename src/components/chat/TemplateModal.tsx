@@ -27,6 +27,7 @@ import {
   fetchTemplateMappings,
   getLocalTemplateMappings,
   isValidHttpUrl,
+  resolveVariableForLead,
   type StoredTemplate,
   type TemplateMappingRecord 
 } from '@/lib/templates';
@@ -84,11 +85,6 @@ export const TemplateModal: React.FC<TemplateModalProps> = ({
     const curLead = loadedLead !== undefined ? loadedLead : lead;
     const tplMapping = curMappings[tpl.name];
 
-    const fullName = contact?.name || curLead?.title || 'Customer';
-    const nameParts = fullName.trim().split(/\s+/);
-    const firstName = nameParts[0] || 'Customer';
-    const lastName = nameParts.length > 1 ? nameParts.slice(1).join(' ') : '';
-
     const initial: Record<string, string> = {};
     const varMatches = tpl.body_text.match(/\{\{(\d+)\}\}/g) || [];
     const varIds = Array.from(new Set([
@@ -99,35 +95,8 @@ export const TemplateModal: React.FC<TemplateModalProps> = ({
     varIds.forEach(id => {
       const mappedField = tplMapping?.variable_mappings?.[id];
       const fallback = tplMapping?.fallback_values?.[id] || '';
-
-      if (mappedField?.startsWith('static:')) {
-        initial[id] = mappedField.slice(7);
-      } else if (mappedField === 'first_name') {
-        initial[id] = firstName;
-      } else if (mappedField === 'full_name') {
-        initial[id] = fullName;
-      } else if (mappedField === 'last_name') {
-        initial[id] = lastName;
-      } else if (mappedField === 'phone_number') {
-        initial[id] = contact?.phone_number || '';
-      } else if (mappedField === 'budget') {
-        initial[id] = curLead?.budget || (curLead?.custom_variables?.budget as string) || fallback;
-      } else if (mappedField === 'configuration') {
-        initial[id] = curLead?.configuration || (curLead?.custom_variables?.configuration as string) || fallback;
-      } else if (mappedField === 'preferred_location') {
-        initial[id] = curLead?.preferred_location || (curLead?.custom_variables?.preferred_location as string) || fallback;
-      } else if (mappedField === 'preferred_call_time') {
-        initial[id] = curLead?.preferred_call_time || (curLead?.custom_variables?.preferred_call_time as string) || fallback;
-      } else if (mappedField === 'site_visit_time') {
-        initial[id] = (curLead?.custom_variables?.site_visit_time as string) || (curLead?.custom_variables?.site_visit_datetime as string) || fallback;
-      } else if (mappedField && curLead?.custom_variables?.[mappedField]) {
-        initial[id] = String(curLead.custom_variables[mappedField]);
-      } else if (id === '1') {
-        // Smart default for slot 1: First Name
-        initial[id] = firstName;
-      } else {
-        initial[id] = fallback;
-      }
+      const resolved = resolveVariableForLead(mappedField, fallback, id, curLead, contact);
+      initial[id] = resolved.value;
     });
 
     setParamValues(initial);
@@ -219,8 +188,13 @@ export const TemplateModal: React.FC<TemplateModalProps> = ({
   const renderPreviewBody = () => {
     if (!currentTemplate) return '';
     let preview = currentTemplate.body_text;
+    const tplMapping = mappings[currentTemplate.name];
+
     Object.keys(paramValues).forEach((key) => {
-      const val = paramValues[key];
+      let val = (paramValues[key] || '').trim();
+      if (!val) {
+        val = resolveVariableForLead(tplMapping?.variable_mappings?.[key], tplMapping?.fallback_values?.[key], key, lead, contact).value;
+      }
       preview = preview.replaceAll(`{{${key}}}`, val && val.trim() ? val : `{{${key}}}`);
     });
     return preview;
@@ -239,6 +213,16 @@ export const TemplateModal: React.FC<TemplateModalProps> = ({
 
     setIsSending(true);
     const renderedBody = renderPreviewBody();
+    const tplMapping = mappings[currentTemplate.name];
+    const finalVariables: Record<string, string> = {};
+
+    Object.keys(paramValues).forEach((key) => {
+      let val = (paramValues[key] || '').trim();
+      if (!val) {
+        val = resolveVariableForLead(tplMapping?.variable_mappings?.[key], tplMapping?.fallback_values?.[key], key, lead, contact).value;
+      }
+      finalVariables[key] = val;
+    });
 
     try {
       const res = await fetch(`${import.meta.env.VITE_SUPABASE_URL || 'https://doucnsvarxdttarrxafg.supabase.co'}/functions/v1/automation-api`, {
@@ -253,7 +237,7 @@ export const TemplateModal: React.FC<TemplateModalProps> = ({
           phone_number: contact.phone_number,
           template_name: currentTemplate.name,
           language_code: currentTemplate.language || 'en_US',
-          variables: paramValues,
+          variables: finalVariables,
           rendered_body: renderedBody,
           header_type: currentTemplate.header_type,
           header_media_url: activeMediaUrl,
@@ -483,6 +467,8 @@ export const TemplateModal: React.FC<TemplateModalProps> = ({
                           const tplMapping = mappings[currentTemplate.name];
                           const mappedField = tplMapping?.variable_mappings?.[varId];
                           const fallback = tplMapping?.fallback_values?.[varId];
+                          const resolution = resolveVariableForLead(mappedField, fallback, varId, lead, contact);
+
                           const fieldLabel = mappedField
                             ? (mappedField.startsWith('static:') ? `Static: "${mappedField.slice(7)}"` : mappedField.replace(/_/g, ' '))
                             : (varId === '1' ? 'First Name (Default)' : `Variable {{${varId}}}`);
@@ -501,13 +487,32 @@ export const TemplateModal: React.FC<TemplateModalProps> = ({
                                     {fieldLabel}
                                   </p>
                                   <p className="text-[10px] text-muted-foreground truncate">
-                                    {val ? `Resolved: "${val}"` : (fallback ? `Fallback: "${fallback}"` : 'Empty value')}
+                                    {resolution.isFallback ? (
+                                      <span className="text-amber-600 dark:text-amber-400 font-medium">
+                                        Empty on lead • Using Fallback: &quot;{val || fallback || 'N/A'}&quot;
+                                      </span>
+                                    ) : val ? (
+                                      `From Lead: "${val}"`
+                                    ) : (
+                                      <span className="text-destructive font-medium">⚠️ Missing value &amp; fallback</span>
+                                    )}
                                   </p>
                                 </div>
                               </div>
-                              <span className="shrink-0 text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-500 font-semibold border border-emerald-500/20">
-                                Auto-filled
-                              </span>
+
+                              {resolution.isFallback ? (
+                                <span className="shrink-0 text-[10px] px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-600 dark:text-amber-400 font-bold border border-amber-500/20">
+                                  Using Fallback
+                                </span>
+                              ) : val ? (
+                                <span className="shrink-0 text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-semibold border border-emerald-500/20">
+                                  From Lead
+                                </span>
+                              ) : (
+                                <span className="shrink-0 text-[10px] px-2 py-0.5 rounded-full bg-destructive/10 text-destructive font-semibold border border-destructive/20">
+                                  Missing
+                                </span>
+                              )}
                             </div>
                           );
                         })}

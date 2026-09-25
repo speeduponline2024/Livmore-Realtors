@@ -516,6 +516,7 @@ export async function saveTemplateMapping(mapping: TemplateMappingRecord): Promi
       header_media_url: mapping.header_media_url || null,
       header_filename: mapping.header_filename || null,
       variable_mappings: mapping.variable_mappings || {},
+      fallback_values: mapping.fallback_values || {},
       updated_at: new Date().toISOString(),
     };
 
@@ -540,5 +541,85 @@ export async function saveTemplateMapping(mapping: TemplateMappingRecord): Promi
   }
 
   return updatedLocal[mapping.template_name];
+}
+
+export interface VariableResolutionResult {
+  value: string;
+  source: 'lead' | 'fallback' | 'static' | 'default';
+  isFallback: boolean;
+}
+
+// Universal helper to resolve template variable values from CRM lead or fallback
+export function resolveVariableForLead(
+  mappedField: string | undefined,
+  fallbackValue: string | undefined,
+  slotId: string,
+  lead: any,
+  contact: any
+): VariableResolutionResult {
+  const fallback = (fallbackValue || '').trim();
+
+  if (mappedField?.startsWith('static:')) {
+    return { value: mappedField.slice(7), source: 'static', isFallback: false };
+  }
+
+  const isBlank = (val: unknown): boolean => {
+    if (val === null || val === undefined) return true;
+    const str = String(val).trim();
+    if (!str) return true;
+    const lower = str.toLowerCase();
+    return ['n/a', 'none', 'null', 'undefined', 'not specified', '-', 'nil'].includes(lower);
+  };
+
+  const fullName = (contact?.name || lead?.title || '').trim();
+  const nameParts = fullName.split(/\s+/).filter(Boolean);
+  const firstName = nameParts[0] || '';
+  const lastName = nameParts.length > 1 ? nameParts.slice(1).join(' ') : '';
+  const phone = contact?.phone_number || lead?.phone_number || '';
+
+  let rawValue: string | null = null;
+
+  if (mappedField === 'first_name') {
+    rawValue = firstName;
+  } else if (mappedField === 'full_name') {
+    rawValue = fullName;
+  } else if (mappedField === 'last_name') {
+    rawValue = lastName;
+  } else if (mappedField === 'phone_number') {
+    rawValue = phone;
+  } else if (mappedField === 'budget') {
+    rawValue = lead?.budget || (lead?.custom_variables?.budget as string) || null;
+  } else if (mappedField === 'configuration') {
+    rawValue = lead?.configuration || (lead?.custom_variables?.configuration as string) || null;
+  } else if (mappedField === 'preferred_location') {
+    rawValue = lead?.preferred_location || (lead?.custom_variables?.preferred_location as string) || null;
+  } else if (mappedField === 'preferred_call_time') {
+    rawValue = lead?.preferred_call_time || (lead?.custom_variables?.preferred_call_time as string) || null;
+  } else if (mappedField === 'site_visit_time') {
+    rawValue = (lead?.custom_variables?.site_visit_time as string) || (lead?.custom_variables?.site_visit_datetime as string) || null;
+  } else if (mappedField === 'stage') {
+    rawValue = lead?.stage?.name || (lead?.custom_variables?.stage as string) || null;
+  } else if (mappedField && lead?.custom_variables?.[mappedField]) {
+    rawValue = String(lead.custom_variables[mappedField]);
+  } else if (mappedField && lead?.[mappedField]) {
+    rawValue = String(lead[mappedField]);
+  }
+
+  // If lead had a valid non-empty value, return it
+  if (!isBlank(rawValue)) {
+    return { value: String(rawValue).trim(), source: 'lead', isFallback: false };
+  }
+
+  // If lead value is blank or empty, use fallback
+  if (fallback) {
+    return { value: fallback, source: 'fallback', isFallback: true };
+  }
+
+  // Slot 1 smart default if both lead name and fallback are missing
+  if (slotId === '1') {
+    return { value: firstName || 'Customer', source: 'default', isFallback: true };
+  }
+
+  return { value: '', source: 'default', isFallback: false };
 }
 
