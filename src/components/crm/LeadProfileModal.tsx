@@ -168,7 +168,7 @@ export const LeadProfileModal: React.FC<LeadProfileModalProps> = ({
       raw.forEach(k => {
         const clean = k?.trim().toLowerCase();
         if (clean && clean !== 'first_inquiry') {
-          if (clean === 'call_preferred_time') {
+          if (clean === 'call_preferred_time' || clean === 'preffered_call_time') {
             set.add('preferred_call_time');
           } else {
             set.add(clean);
@@ -197,7 +197,7 @@ export const LeadProfileModal: React.FC<LeadProfileModalProps> = ({
     if (currentLead.custom_variables && typeof currentLead.custom_variables === 'object') {
       Object.entries(currentLead.custom_variables).forEach(([k, v]) => {
         if (k !== 'first_inquiry' && v !== null && v !== undefined && String(v).trim() !== '') {
-          if (k === 'call_preferred_time') {
+          if (k === 'call_preferred_time' || k === 'preffered_call_time') {
             vars.preferred_call_time = String(v);
           } else {
             vars[k] = String(v);
@@ -210,8 +210,17 @@ export const LeadProfileModal: React.FC<LeadProfileModalProps> = ({
     if (currentLead.preferred_call_time && !vars.preferred_call_time) {
       vars.preferred_call_time = currentLead.preferred_call_time;
     }
+
+    // Sync site_visit_time and site_visit_datetime
+    if (vars.site_visit_time && !vars.site_visit_datetime) {
+      vars.site_visit_datetime = vars.site_visit_time;
+    } else if (vars.site_visit_datetime && !vars.site_visit_time) {
+      vars.site_visit_time = vars.site_visit_datetime;
+    }
+
     delete vars.first_inquiry;
     delete vars.call_preferred_time;
+    delete vars.preffered_call_time;
 
     setEditCustomVariables(vars);
   }, [currentLead, universalKeys]);
@@ -505,7 +514,7 @@ export const LeadProfileModal: React.FC<LeadProfileModalProps> = ({
       if (varsToSave.configuration !== undefined) updates.configuration = String(varsToSave.configuration);
       if (varsToSave.budget !== undefined) updates.budget = String(varsToSave.budget);
       if (varsToSave.preferred_location !== undefined) updates.preferred_location = String(varsToSave.preferred_location);
-      const pTimeRaw = varsToSave.preferred_call_time ?? varsToSave.call_preferred_time;
+      const pTimeRaw = varsToSave.preferred_call_time ?? varsToSave.call_preferred_time ?? varsToSave.preffered_call_time;
       if (pTimeRaw !== undefined) {
         const pTime = pTimeRaw ? String(pTimeRaw).trim() : null;
         updates.preferred_call_time = pTime || null;
@@ -513,7 +522,18 @@ export const LeadProfileModal: React.FC<LeadProfileModalProps> = ({
           updates.call_status = 'pending';
         }
         varsToSave.preferred_call_time = pTime || '';
-        delete varsToSave.call_preferred_time;
+        varsToSave.call_preferred_time = pTime || '';
+        delete varsToSave.preffered_call_time;
+      }
+
+      const svRaw = varsToSave.site_visit_time ?? varsToSave.site_visit_datetime;
+      if (svRaw !== undefined) {
+        const svTime = svRaw ? String(svRaw).trim() : '';
+        varsToSave.site_visit_time = svTime;
+        varsToSave.site_visit_datetime = svTime;
+        if (svTime) {
+          varsToSave.site_visit_scheduled = 'true';
+        }
       }
 
       await supabase
@@ -1377,16 +1397,33 @@ export const LeadProfileModal: React.FC<LeadProfileModalProps> = ({
                           )}
                         </div>
                       </div>
-                      {k === 'preferred_call_time' || k === 'call_preferred_time' ? (
+                      {k === 'preferred_call_time' || k === 'call_preferred_time' || k === 'preffered_call_time' ? (
                         <div className="pt-0.5">
                           <DateTimePicker
                             value={val ? String(val) : null}
                             onChange={(iso) => setEditCustomVariables(prev => {
-                              const next: Record<string, string> = { ...prev, preferred_call_time: iso || '' };
-                              delete next.call_preferred_time;
+                              const next: Record<string, string> = { 
+                                ...prev, 
+                                preferred_call_time: iso || '',
+                                call_preferred_time: iso || '' 
+                              };
+                              delete next.preffered_call_time;
                               return next;
                             })}
                             placeholder="Schedule call date & time..."
+                            placement="auto"
+                          />
+                        </div>
+                      ) : (k === 'site_visit_time' || k === 'site_visit_datetime') ? (
+                        <div className="pt-0.5">
+                          <DateTimePicker
+                            value={val ? String(val) : null}
+                            onChange={(iso) => setEditCustomVariables(prev => ({
+                              ...prev,
+                              site_visit_time: iso || '',
+                              site_visit_datetime: iso || '',
+                            }))}
+                            placeholder="Select site visit date & time..."
                             placement="auto"
                           />
                         </div>

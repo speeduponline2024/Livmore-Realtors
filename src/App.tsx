@@ -110,8 +110,25 @@ export function App() {
       })
       .subscribe();
 
+    // Periodic check to auto-dispatch due scheduled calls (every 45s)
+    const callDispatcherInterval = setInterval(async () => {
+      try {
+        await fetch(`${import.meta.env.VITE_SUPABASE_URL || 'https://doucnsvarxdttarrxafg.supabase.co'}/functions/v1/automation-api`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${import.meta.env.VITE_SUPABASE_ANON_KEY}`,
+          },
+          body: JSON.stringify({ action: 'dispatch_due_calls' }),
+        });
+      } catch {
+        // silent background check
+      }
+    }, 45000);
+
     return () => {
       supabase.removeChannel(sub);
+      clearInterval(callDispatcherInterval);
     };
   }, [currentUser]);
 

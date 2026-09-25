@@ -20,6 +20,7 @@ export const DEFAULT_UNIVERSAL_VARIABLES: string[] = [
   'conversation_stage',
   'lifestyle_priority',
   'preferred_call_time',
+  'site_visit_time',
   'site_visit_datetime',
   'site_visit_scheduled',
   'brochure_sent',
@@ -33,7 +34,7 @@ export const getStoredUniversalKeys = (): string[] => {
     if (saved) {
       const parsed = JSON.parse(saved);
       if (Array.isArray(parsed) && parsed.length > 0) {
-        // Merge with defaults to ensure none of the 20 variables are ever missing
+        // Merge with defaults to ensure none of the core variables (including site_visit_time and preferred_call_time) are ever missing
         const set = new Set([...DEFAULT_UNIVERSAL_VARIABLES, ...parsed.filter((k: unknown) => typeof k === 'string' && k && k !== 'first_inquiry')]);
         return Array.from(set);
       }

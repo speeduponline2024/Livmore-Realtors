@@ -247,7 +247,7 @@ export const ElevenLabsView: React.FC<ElevenLabsViewProps> = ({ onOpenLead }) =>
         if (Array.isArray(settingsRes.data.mapped_variables)) {
           setMappedVariables(settingsRes.data.mapped_variables);
         } else {
-          setMappedVariables(['full_name', 'first_name', 'budget_range', 'configuration', 'preferred_location', 'purchase_timeline']);
+          setMappedVariables(['full_name', 'first_name', 'budget_range', 'configuration', 'preferred_location', 'purchase_timeline', 'preferred_call_time', 'site_visit_time']);
         }
       }
 

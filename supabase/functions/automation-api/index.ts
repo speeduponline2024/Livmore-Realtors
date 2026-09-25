@@ -1365,6 +1365,7 @@ Deno.serve(async (req: Request) => {
       const configuration = lead?.configuration || customVars.configuration || null;
       const preferredLocation = lead?.preferred_location || customVars.preferred_location || null;
       const preferredCallTime = lead?.preferred_call_time || customVars.call_preferred_time || customVars.preferred_call_time || null;
+      const siteVisitTime = customVars.site_visit_time || customVars.site_visit_datetime || null;
 
       const followupPayload = {
         event: "followup_trigger_due",
@@ -1377,6 +1378,7 @@ Deno.serve(async (req: Request) => {
         configuration: configuration,
         preferred_location: preferredLocation,
         preferred_call_time: preferredCallTime,
+        site_visit_time: siteVisitTime,
         conversation_history: conversationHistory,
         call_history: callHistory,
         previous_followups: previousFollowupsStr,
@@ -1452,7 +1454,15 @@ Deno.serve(async (req: Request) => {
       }
 
       const template_name = body.template_name || body.template || body.templateName;
-      const call_time = body.call_time || body.call_datetime || body.scheduled_time || body.preferred_call_time || body.time;
+      const call_time = body.call_time || 
+                        body.call_datetime || 
+                        body.scheduled_time || 
+                        body.preferred_call_time || 
+                        body.preffered_call_time || 
+                        body.call_preferred_time || 
+                        body.next_call_time || 
+                        body.time;
+      const site_visit_time = body.site_visit_time || body.site_visit_datetime || body.site_visit || body.siteVisitTime;
       const call_agenda = body.call_agenda || body.agenda || body.call_reason || body.topic || "";
       const reason = body.reason || body.follow_up_reason || body.notes || "";
       const internal_note = body.internal_note || body.note || body.agent_note || "";
@@ -1738,11 +1748,13 @@ Deno.serve(async (req: Request) => {
       }
 
       // EXECUTE ACTION 2: CALL (SCHEDULE AI CALL)
-      if (follow_up_type === "call") {
-        const scheduledTime = call_time || new Date().toISOString();
+      if (follow_up_type === "call" || call_time) {
+        const rawTime = call_time || new Date().toISOString();
+        const scheduledTime = parseDateToIso(rawTime) || (rawTime ? new Date(rawTime).toISOString() : new Date().toISOString());
         const currentCustomVars = lead?.custom_variables || {};
 
         if (lead?.id) {
+          // Replace old preferred_call_time and set call_status to pending (arms scheduled call)
           await supabase
             .from("crm_leads")
             .update({
@@ -1767,7 +1779,48 @@ Deno.serve(async (req: Request) => {
             is_completed: false,
           });
           executionResult.call_scheduled_time = scheduledTime;
+
+          // If scheduled for immediate execution (<= now), trigger call directly if auto-calling is enabled!
+          if (new Date(scheduledTime).getTime() <= Date.now() + 60000) {
+            const { data: elSettings } = await supabase
+              .from("elevenlabs_settings")
+              .select("*")
+              .limit(1)
+              .maybeSingle();
+
+            if (elSettings?.is_auto_calling_enabled && elSettings?.api_key && elSettings?.agent_id && elSettings?.agent_phone_number_id) {
+              const callRes = await executeElevenLabsCall(lead.id, cleanPhone, elSettings);
+              executionResult.immediate_call_dispatched = callRes.success;
+              if (callRes.error) executionResult.immediate_call_error = callRes.error;
+            }
+          }
         }
+      }
+
+      // EXECUTE SITE VISIT UPDATE IF PROVIDED
+      if (site_visit_time && lead?.id) {
+        const parsedSvIso = parseDateToIso(site_visit_time) || site_visit_time;
+        const currentCustomVars = lead?.custom_variables || {};
+        await supabase
+          .from("crm_leads")
+          .update({
+            custom_variables: {
+              ...currentCustomVars,
+              site_visit_time: parsedSvIso,
+              site_visit_datetime: parsedSvIso,
+              site_visit_scheduled: true,
+            },
+            updated_at: new Date().toISOString(),
+          })
+          .eq("id", lead.id);
+
+        await supabase.from("crm_tasks").insert({
+          lead_id: lead.id,
+          title: "Site Visit Scheduled",
+          due_date: parsedSvIso,
+          is_completed: false,
+        });
+        executionResult.site_visit_time = parsedSvIso;
       }
 
       // HANDLE EXPLICIT LEAD STAGE UPDATE (Requested by external agent or post-call webhook)
@@ -1828,6 +1881,8 @@ Deno.serve(async (req: Request) => {
           follow_up_type,
           template_name: template_name || null,
           call_time: call_time || null,
+          preferred_call_time: call_time || null,
+          site_visit_time: site_visit_time || null,
           call_agenda: call_agenda || null,
           reason: reason || null,
           internal_note: internal_note || null,
@@ -1836,8 +1891,11 @@ Deno.serve(async (req: Request) => {
 
         const mergedVars = {
           ...(lead.custom_variables || {}),
-          ...(follow_up_type === "call"
+          ...(follow_up_type === "call" || call_time
             ? { call_preferred_time: call_time, preferred_call_time: call_time, call_agenda: call_agenda || "" }
+            : {}),
+          ...(site_visit_time
+            ? { site_visit_time, site_visit_datetime: site_visit_time, site_visit_scheduled: true }
             : {}),
           followup_history: [...existingHistory, newEntry],
         };
@@ -1993,7 +2051,10 @@ Deno.serve(async (req: Request) => {
         "timeline",
         "priority",
         "preferred_call_time",
+        "preffered_call_time",
         "call_preferred_time",
+        "next_call_time",
+        "call_time",
         "property_type",
         "title",
       ]);
@@ -2013,41 +2074,84 @@ Deno.serve(async (req: Request) => {
         const key = rawKey.trim();
         if (!key) continue;
 
-        if (dedicatedColumns.has(key)) {
+        const isCallKey = key === "preferred_call_time" || 
+                          key === "preffered_call_time" || 
+                          key === "call_preferred_time" || 
+                          key === "next_call_time" || 
+                          key === "call_time";
+
+        const isSiteVisitKey = key === "site_visit_time" || 
+                               key === "site_visit_datetime" || 
+                               key === "site_visit";
+
+        if (isCallKey) {
+          if (!isEmptyValue(val)) {
+            const parsedIso = parseDateToIso(val);
+            if (parsedIso) {
+              updates.preferred_call_time = parsedIso;
+              updates.call_status = "pending"; // Overwrite old status, arms the scheduled call!
+              existingCustomVars.preferred_call_time = parsedIso;
+              existingCustomVars.call_preferred_time = parsedIso;
+              delete existingCustomVars.preffered_call_time;
+
+              // Insert CRM task for scheduled call
+              await supabase.from("crm_tasks").insert({
+                lead_id: targetLeadId,
+                title: "AI Call: Scheduled Follow-up Call",
+                due_date: parsedIso,
+                is_completed: false,
+              });
+
+              // If scheduled time is due immediately (<= now), trigger call if auto-calling enabled
+              if (new Date(parsedIso).getTime() <= Date.now() + 60000) {
+                const { data: elSettings } = await supabase
+                  .from("elevenlabs_settings")
+                  .select("*")
+                  .limit(1)
+                  .maybeSingle();
+
+                if (elSettings?.is_auto_calling_enabled && elSettings?.api_key && elSettings?.agent_id && elSettings?.agent_phone_number_id) {
+                  const targetPhone = curLead.contact?.phone_number || cleanPhone;
+                  if (targetPhone) {
+                    await executeElevenLabsCall(targetLeadId, targetPhone, elSettings);
+                  }
+                }
+              }
+            }
+          }
+        } else if (isSiteVisitKey) {
+          if (!isEmptyValue(val)) {
+            const parsedIso = parseDateToIso(val);
+            const svVal = parsedIso || val;
+            existingCustomVars.site_visit_time = svVal;
+            existingCustomVars.site_visit_datetime = svVal;
+            existingCustomVars.site_visit_scheduled = true;
+
+            await supabase.from("crm_tasks").insert({
+              lead_id: targetLeadId,
+              title: "Site Visit Scheduled",
+              due_date: svVal,
+              is_completed: false,
+            });
+          }
+        } else if (dedicatedColumns.has(key)) {
           // If non-empty, update dedicated column
           if (!isEmptyValue(val)) {
-            // Priority validation
             if (key === "priority") {
               const p = String(val).toLowerCase();
               if (["low", "medium", "high", "urgent"].includes(p)) {
                 updates.priority = p;
               }
-            } else if (key === "preferred_call_time" || key === "call_preferred_time") {
-              const parsedIso = parseDateToIso(val);
-              if (parsedIso) {
-                updates.preferred_call_time = parsedIso;
-                updates.call_status = "pending";
-                existingCustomVars.preferred_call_time = parsedIso;
-                delete existingCustomVars.call_preferred_time;
-              }
             } else {
               updates[key] = val;
-              // Also store in custom_variables so all variables appear unified in the Lead Variables list
               existingCustomVars[key] = val;
             }
           }
-          // If empty, do nothing - existing database column remains unchanged!
         } else {
           // Dynamic variable received via API
           if (!isEmptyValue(val)) {
-            if (key === "site_visit_datetime" || key === "next_call_time") {
-              const parsedIso = parseDateToIso(val);
-              existingCustomVars[key] = parsedIso || val;
-            } else {
-              existingCustomVars[key] = val;
-            }
+            existingCustomVars[key] = val;
           }
-          // If empty, do nothing - existingCustomVars[key] remains untouched if it existed!
         }
       }
 
@@ -2720,7 +2824,12 @@ Be strictly factual, unambiguous, and concise (max 3-4 sentences).`,
           if (!k || k === "first_inquiry") continue;
           const val = (item && typeof item === "object" && "value" in item) ? (item as any).value : item;
           if (val !== null && val !== undefined && String(val).trim() !== "" && String(val).trim().toLowerCase() !== "null") {
-            extractedDataPoints[k] = typeof val === "string" ? val.trim() : val;
+            const cleanVal = typeof val === "string" ? val.trim() : val;
+            const normKey = k.trim().toLowerCase().replace(/[\s-]+/g, "_");
+            extractedDataPoints[normKey] = cleanVal;
+            if (normKey !== k) {
+              extractedDataPoints[k] = cleanVal;
+            }
           }
         }
       }
@@ -2777,10 +2886,63 @@ Be strictly factual, unambiguous, and concise (max 3-4 sentences).`,
           call_status: status,
           updated_at: new Date().toISOString(),
         };
-        if (extractedDataPoints.site_visit_datetime) {
-          const parsedIso = parseDateToIso(extractedDataPoints.site_visit_datetime);
-          leadUpdates.preferred_call_time = parsedIso || extractedDataPoints.site_visit_datetime;
+
+        // A. Handle Scheduled Follow-up Call (preferred_call_time / preffered_call_time)
+        const rawCallTime = extractedDataPoints.preffered_call_time || 
+                            extractedDataPoints.preferred_call_time || 
+                            extractedDataPoints.call_preferred_time || 
+                            extractedDataPoints.next_call_time || 
+                            extractedDataPoints.call_time;
+        if (rawCallTime) {
+          const parsedCallIso = parseDateToIso(rawCallTime);
+          if (parsedCallIso) {
+            leadUpdates.preferred_call_time = parsedCallIso;
+            leadUpdates.call_status = "pending"; // Overwrite old status, arms the scheduled call!
+            extractedDataPoints.preferred_call_time = parsedCallIso;
+            extractedDataPoints.call_preferred_time = parsedCallIso;
+            delete extractedDataPoints.preffered_call_time;
+
+            // Create CRM Task for scheduled call
+            await supabase.from("crm_tasks").insert({
+              lead_id: updatedLog.lead_id,
+              title: "AI Call: Scheduled Follow-up (ElevenLabs Voice Agent)",
+              due_date: parsedCallIso,
+              is_completed: false,
+            });
+
+            // If scheduled time is due immediately (<= now) and auto-calling is enabled, trigger immediately!
+            if (new Date(parsedCallIso).getTime() <= Date.now() + 60000 && elSettings?.is_auto_calling_enabled) {
+              const { data: curContact } = await supabase
+                .from("contacts")
+                .select("phone_number")
+                .eq("id", updatedLog.contact_id)
+                .maybeSingle();
+              if (curContact?.phone_number) {
+                await executeElevenLabsCall(updatedLog.lead_id, curContact.phone_number, elSettings);
+              }
+            }
+          }
         }
+
+        // B. Handle Site Visit (site_visit_time / site_visit_datetime - separate from call!)
+        const rawSiteVisit = extractedDataPoints.site_visit_time || 
+                             extractedDataPoints.site_visit_datetime || 
+                             extractedDataPoints.site_visit;
+        if (rawSiteVisit) {
+          const parsedSvIso = parseDateToIso(rawSiteVisit) || rawSiteVisit;
+          extractedDataPoints.site_visit_time = parsedSvIso;
+          extractedDataPoints.site_visit_datetime = parsedSvIso;
+          extractedDataPoints.site_visit_scheduled = true;
+
+          // Create CRM Task for site visit
+          await supabase.from("crm_tasks").insert({
+            lead_id: updatedLog.lead_id,
+            title: "Site Visit Scheduled",
+            due_date: parsedSvIso,
+            is_completed: false,
+          });
+        }
+
         const stageCandidate = extractedDataPoints.lead_stage || extractedDataPoints.stage || extractedDataPoints.stage_name;
         if (stageCandidate) {
           const matchedStg = await resolveStage(String(stageCandidate));
