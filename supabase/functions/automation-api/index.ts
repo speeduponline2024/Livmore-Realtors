@@ -748,36 +748,14 @@ Deno.serve(async (req: Request) => {
         };
       }
 
-      // Call Meta Graph API
-      const metaRes = await fetch(`https://graph.facebook.com/v21.0/${phoneNumberId}/messages`, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify(metaPayload),
-      });
-
-      const metaData = await metaRes.json();
-
-      if (!metaRes.ok) {
-        return new Response(JSON.stringify({ success: false, error: metaData.error?.message || "Meta API Error" }), {
-          status: 400,
-          headers: { ...corsHeaders, "Content-Type": "application/json" },
-        });
-      }
-
-      const wamid = metaData.messages?.[0]?.id;
-
-      // Upsert contact
+      // Upsert contact & conversation first so both succeeded and failed attempts are persisted
+      const now = new Date().toISOString();
       const { data: contact } = await supabase
         .from("contacts")
-        .upsert({ phone_number: cleanPhone, last_message_at: new Date().toISOString() }, { onConflict: "phone_number" })
+        .upsert({ phone_number: cleanPhone, last_message_at: now }, { onConflict: "phone_number" })
         .select()
         .single();
 
-      // Upsert conversation
-      const now = new Date().toISOString();
       const lastText = waMediaType === "text" 
         ? message 
         : (message ? `📎 ${message}` : `📎 ${filename || waMediaType}`);
@@ -801,12 +779,71 @@ Deno.serve(async (req: Request) => {
           .select("id")
           .single();
         convId = newConv?.id;
-      } else {
+      }
+
+      // Call Meta Graph API
+      const metaRes = await fetch(`https://graph.facebook.com/v21.0/${phoneNumberId}/messages`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(metaPayload),
+      });
+
+      const metaData = await metaRes.json();
+
+      if (!metaRes.ok) {
+        const errObj = metaData?.error;
+        let fullErrMsg = errObj?.message || "Meta API Error";
+        if (errObj?.error_data?.details) {
+          fullErrMsg = `${fullErrMsg}: ${errObj.error_data.details}`;
+        }
+        if (errObj?.code) {
+          fullErrMsg = `[Meta Error ${errObj.code}] ${fullErrMsg}`;
+        }
+
+        // Persist failed message in chat history
+        const { data: failedMsg } = await supabase
+          .from("messages")
+          .insert({
+            conversation_id: convId,
+            contact_id: contact.id,
+            direction: "outbound",
+            sender_type: "agent",
+            message_type: waMediaType,
+            body: message || filename || `Sent ${waMediaType}`,
+            media_url: media_url || null,
+            media_type: media_type || null,
+            status: "failed",
+            error_message: fullErrMsg,
+            raw_payload: metaData || null,
+          })
+          .select()
+          .maybeSingle();
+
         await supabase
           .from("conversations")
-          .update({ last_message_text: lastText, last_message_at: now })
-          .eq("id", existingConv.id);
+          .update({ last_message_text: `⚠️ [Delivery Failed] ${lastText}`, last_message_at: now })
+          .eq("id", convId);
+
+        return new Response(JSON.stringify({ 
+          success: false, 
+          error: fullErrMsg,
+          message: failedMsg,
+          meta_details: metaData 
+        }), {
+          status: 400,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
       }
+
+      const wamid = metaData.messages?.[0]?.id;
+
+      await supabase
+        .from("conversations")
+        .update({ last_message_text: lastText, last_message_at: now })
+        .eq("id", convId);
 
       // Record outbound message
       const { data: savedMsg } = await supabase
@@ -822,6 +859,7 @@ Deno.serve(async (req: Request) => {
           media_url: media_url || null,
           media_type: media_type || null,
           status: "sent",
+          error_message: null,
         })
         .select()
         .single();
@@ -1029,6 +1067,32 @@ Deno.serve(async (req: Request) => {
       const candidateLangs = [preferredLang, "en", "en_IN", "en_US"];
       const uniqueLangs = Array.from(new Set(candidateLangs));
 
+      const now = new Date().toISOString();
+      const renderedBodyText = body.rendered_body || body.message || `[Template: ${template_name}]`;
+
+      // 1. Upsert Contact & Conversation so that both failed and sent messages appear in chat
+      const { data: contact } = await supabase
+        .from("contacts")
+        .upsert({ phone_number: cleanPhone, last_message_at: now }, { onConflict: "phone_number" })
+        .select()
+        .single();
+
+      const { data: existingConv } = await supabase
+        .from("conversations")
+        .select("id")
+        .eq("contact_id", contact.id)
+        .maybeSingle();
+
+      let convId = existingConv?.id;
+      if (!convId) {
+        const { data: newConv } = await supabase
+          .from("conversations")
+          .insert({ contact_id: contact.id, last_message_text: renderedBodyText, status: "open", last_message_at: now })
+          .select("id")
+          .single();
+        convId = newConv?.id;
+      }
+
       let metaRes: any = null;
       let metaData: any = null;
       let matchedLang = preferredLang;
@@ -1072,9 +1136,55 @@ Deno.serve(async (req: Request) => {
       }
 
       if (!metaRes || !metaRes.ok) {
+        const errObj = metaData?.error;
+        let fullErrMsg = errObj?.message || "Template send error";
+        if (errObj?.error_data?.details) {
+          fullErrMsg = `${fullErrMsg}: ${errObj.error_data.details}`;
+        }
+        if (errObj?.code) {
+          fullErrMsg = `[Meta Error ${errObj.code}] ${fullErrMsg}`;
+        }
+
+        // Persist the failed message with reason in database
+        const { data: failedMsg } = await supabase
+          .from("messages")
+          .insert({
+            conversation_id: convId,
+            contact_id: contact.id,
+            direction: "outbound",
+            sender_type: "agent",
+            message_type: "template",
+            body: renderedBodyText,
+            media_url: finalMediaUrl || null,
+            media_type: finalHeaderType !== "NONE" ? finalHeaderType.toLowerCase() : null,
+            template_name: template_name,
+            template_data: { 
+              template_name,
+              language_code: preferredLang,
+              components: resolvedComponents,
+              header_media_url: finalMediaUrl,
+              header_filename: finalFilename,
+              variables: body.variables || null
+            },
+            status: "failed",
+            error_message: fullErrMsg,
+            raw_payload: metaData || null,
+          })
+          .select()
+          .maybeSingle();
+
+        await supabase
+          .from("conversations")
+          .update({ 
+            last_message_text: `⚠️ [Failed: ${template_name}]`, 
+            last_message_at: now 
+          })
+          .eq("id", convId);
+
         return new Response(JSON.stringify({ 
           success: false, 
-          error: metaData?.error?.message || "Template send error",
+          error: fullErrMsg,
+          message: failedMsg,
           meta_details: metaData 
         }), {
           status: 400,
@@ -1084,58 +1194,41 @@ Deno.serve(async (req: Request) => {
 
       const wamid = metaData.messages?.[0]?.id;
 
-      // Upsert contact & conversation
-      const { data: contact } = await supabase
-        .from("contacts")
-        .upsert({ phone_number: cleanPhone, last_message_at: new Date().toISOString() }, { onConflict: "phone_number" })
+      await supabase
+        .from("conversations")
+        .update({ last_message_text: renderedBodyText, last_message_at: now })
+        .eq("id", convId);
+
+      const { data: savedMsg } = await supabase
+        .from("messages")
+        .insert({
+          conversation_id: convId,
+          contact_id: contact.id,
+          meta_message_id: wamid,
+          direction: "outbound",
+          sender_type: "agent",
+          message_type: "template",
+          body: renderedBodyText,
+          media_url: finalMediaUrl || null,
+          media_type: finalHeaderType !== "NONE" ? finalHeaderType.toLowerCase() : null,
+          template_name: template_name,
+          template_data: { 
+            template_name,
+            language_code: matchedLang,
+            components: resolvedComponents,
+            header_media_url: finalMediaUrl,
+            header_filename: finalFilename,
+            variables: body.variables || null
+          },
+          status: "sent",
+          error_message: null,
+        })
         .select()
         .single();
 
-      const { data: existingConv } = await supabase
-        .from("conversations")
-        .select("id")
-        .eq("contact_id", contact.id)
-        .maybeSingle();
-
-      let convId = existingConv?.id;
-      if (!convId) {
-        const { data: newConv } = await supabase
-          .from("conversations")
-          .insert({ contact_id: contact.id, last_message_text: `[Template: ${template_name}]`, status: "open" })
-          .select("id")
-          .single();
-        convId = newConv?.id;
-      } else {
-        await supabase
-          .from("conversations")
-          .update({ last_message_text: `[Template: ${template_name}]`, last_message_at: new Date().toISOString() })
-          .eq("id", convId);
-      }
-
-      await supabase.from("messages").insert({
-        conversation_id: convId,
-        contact_id: contact.id,
-        meta_message_id: wamid,
-        direction: "outbound",
-        sender_type: "agent",
-        message_type: "template",
-        body: `[Template: ${template_name}]`,
-        media_url: finalMediaUrl || null,
-        media_type: finalHeaderType !== "NONE" ? finalHeaderType.toLowerCase() : null,
-        template_name: template_name,
-        template_data: { 
-          template_name,
-          language_code: matchedLang,
-          components: resolvedComponents,
-          header_media_url: finalMediaUrl,
-          header_filename: finalFilename,
-          variables: body.variables || null
-        },
-        status: "sent",
-      });
-
       return new Response(JSON.stringify({ 
         success: true, 
+        message: savedMsg,
         meta: metaData, 
         template_name, 
         matched_language: matchedLang,

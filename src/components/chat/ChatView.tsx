@@ -4,6 +4,7 @@ import {
   Send, 
   Clock, 
   AlertTriangle, 
+  AlertCircle,
   FileText, 
   ExternalLink, 
   Check, 
@@ -847,6 +848,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
                           "max-w-md px-4 py-2.5 rounded-2xl shadow-xs text-sm relative group",
                           isInbound
                             ? "bg-card/90 text-foreground border border-border rounded-tl-xs"
+                            : msg.status === 'failed'
+                            ? "bg-rose-500/10 text-foreground border border-rose-500/30 rounded-tr-xs"
                             : isTemplate
                             ? "bg-primary/20 text-primary border border-primary/30 rounded-tr-xs"
                             : "bg-primary text-primary-foreground font-medium rounded-tr-xs"
@@ -854,7 +857,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       >
                         {/* If Template message banner */}
                         {isTemplate && (
-                          <div className="flex items-center space-x-1 text-[11px] font-bold text-emerald-800 mb-1 border-b border-emerald-200 pb-1">
+                          <div className={cn(
+                            "flex items-center space-x-1 text-[11px] font-bold mb-1 border-b pb-1",
+                            msg.status === 'failed'
+                              ? "text-rose-700 dark:text-rose-400 border-rose-500/30"
+                              : "text-emerald-800 dark:text-emerald-400 border-emerald-200 dark:border-emerald-800/40"
+                          )}>
                             <FileText className="w-3 h-3" />
                             <span>META TEMPLATE: {msg.template_name || 'APPROVED'}</span>
                           </div>
@@ -925,14 +933,27 @@ export const ChatView: React.FC<ChatViewProps> = ({
                         {/* Body Text */}
                         <p className="whitespace-pre-wrap leading-relaxed">{msg.body}</p>
 
+                        {/* Delivery Failure Reason Banner */}
+                        {msg.status === 'failed' && (
+                          <div className="mt-2.5 p-2.5 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs leading-normal flex items-start gap-2 shadow-2xs">
+                            <AlertCircle className="w-4 h-4 mt-0.5 shrink-0 text-rose-600 dark:text-rose-400" />
+                            <div className="min-w-0">
+                              <span className="font-bold block text-rose-800 dark:text-rose-200">WhatsApp Delivery Failed</span>
+                              <span className="text-[11px] break-words opacity-95">{msg.error_message || "Meta could not deliver this message to the recipient."}</span>
+                            </div>
+                          </div>
+                        )}
+
                         {/* Time & Status Ticks */}
                         <div
                           className={cn(
                             "flex items-center justify-end space-x-1 text-[10px] mt-1 select-none",
                             isInbound
                               ? "text-slate-400"
+                              : msg.status === 'failed'
+                              ? "text-rose-600 dark:text-rose-400"
                               : isTemplate
-                              ? "text-emerald-700"
+                              ? "text-emerald-700 dark:text-emerald-400"
                               : "text-emerald-100"
                           )}
                         >
@@ -944,13 +965,32 @@ export const ChatView: React.FC<ChatViewProps> = ({
                           </span>
 
                           {!isInbound && (
-                            <span>
-                              {msg.status === 'read' ? (
-                                <CheckCheck className="w-3.5 h-3.5 text-sky-300 inline" />
+                            <span className="inline-flex items-center gap-1 ml-1">
+                              {msg.status === 'failed' ? (
+                                <span className="inline-flex items-center gap-0.5 text-rose-600 dark:text-rose-400 font-bold" title={msg.error_message || 'Delivery Failed'}>
+                                  <AlertCircle className="w-3.5 h-3.5 inline shrink-0" />
+                                  <span>Failed</span>
+                                </span>
+                              ) : msg.status === 'read' ? (
+                                <span className="inline-flex items-center gap-0.5" title="Read">
+                                  <CheckCheck className="w-3.5 h-3.5 text-sky-300 inline shrink-0" />
+                                  <span className="opacity-80">Read</span>
+                                </span>
                               ) : msg.status === 'delivered' ? (
-                                <CheckCheck className="w-3.5 h-3.5 opacity-90 inline" />
+                                <span className="inline-flex items-center gap-0.5" title="Delivered">
+                                  <CheckCheck className="w-3.5 h-3.5 opacity-90 inline shrink-0" />
+                                  <span className="opacity-80">Delivered</span>
+                                </span>
+                              ) : msg.status === 'sent' ? (
+                                <span className="inline-flex items-center gap-0.5" title="Sent to WhatsApp">
+                                  <Check className="w-3.5 h-3.5 opacity-80 inline shrink-0" />
+                                  <span className="opacity-75">Sent</span>
+                                </span>
                               ) : (
-                                <Check className="w-3.5 h-3.5 opacity-75 inline" />
+                                <span className="inline-flex items-center gap-0.5 opacity-75" title="Sending...">
+                                  <Clock className="w-3 h-3 animate-pulse inline shrink-0" />
+                                  <span>Sending</span>
+                                </span>
                               )}
                             </span>
                           )}

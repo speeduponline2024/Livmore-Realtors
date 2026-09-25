@@ -112,6 +112,12 @@ export const TemplateModal: React.FC<TemplateModalProps> = ({
         initial[id] = curLead?.budget || (curLead?.custom_variables?.budget as string) || fallback;
       } else if (mappedField === 'configuration') {
         initial[id] = curLead?.configuration || (curLead?.custom_variables?.configuration as string) || fallback;
+      } else if (mappedField === 'preferred_location') {
+        initial[id] = curLead?.preferred_location || (curLead?.custom_variables?.preferred_location as string) || fallback;
+      } else if (mappedField === 'preferred_call_time') {
+        initial[id] = curLead?.preferred_call_time || (curLead?.custom_variables?.preferred_call_time as string) || fallback;
+      } else if (mappedField === 'site_visit_time') {
+        initial[id] = (curLead?.custom_variables?.site_visit_time as string) || (curLead?.custom_variables?.site_visit_datetime as string) || fallback;
       } else if (mappedField && curLead?.custom_variables?.[mappedField]) {
         initial[id] = String(curLead.custom_variables[mappedField]);
       } else if (id === '1') {
@@ -216,7 +222,7 @@ export const TemplateModal: React.FC<TemplateModalProps> = ({
     if (!currentTemplate) return;
 
     setIsSending(true);
-    setErrorMessage(null);
+    const renderedBody = renderPreviewBody();
 
     try {
       const res = await fetch(`${import.meta.env.VITE_SUPABASE_URL || 'https://doucnsvarxdttarrxafg.supabase.co'}/functions/v1/automation-api`, {
@@ -232,6 +238,7 @@ export const TemplateModal: React.FC<TemplateModalProps> = ({
           template_name: currentTemplate.name,
           language_code: currentTemplate.language || 'en_US',
           variables: paramValues,
+          rendered_body: renderedBody,
           header_type: currentTemplate.header_type,
           header_media_url: activeMediaUrl,
           header_filename: activeFilename,
@@ -241,6 +248,7 @@ export const TemplateModal: React.FC<TemplateModalProps> = ({
       const resData = await res.json();
       if (!res.ok || !resData.success) {
         setErrorMessage(resData.error || 'Failed to dispatch template via Meta API.');
+        onSuccess(); // Refresh messages so the recorded failed message bubble immediately appears in live chat
       } else {
         onSuccess();
         onClose();
@@ -402,14 +410,17 @@ export const TemplateModal: React.FC<TemplateModalProps> = ({
                   </div>
                 )}
 
-                {/* Variable Inputs */}
+                {/* Auto-Mapped Variables from Template Mapping Configuration */}
                 <div className="space-y-3">
                   <div className="flex items-center justify-between">
-                    <label className="text-xs font-semibold text-foreground">
-                      Dynamic Template Variables
-                    </label>
-                    <span className="text-[10px] text-muted-foreground">
-                      Auto-substituted into WhatsApp message
+                    <div className="flex items-center space-x-1.5">
+                      <Sparkles className="w-3.5 h-3.5 text-primary" />
+                      <label className="text-xs font-semibold text-foreground">
+                        Auto-Mapped Variables
+                      </label>
+                    </div>
+                    <span className="text-[10px] text-emerald-500 font-medium bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/20">
+                      Resolved from Template Mapping
                     </span>
                   </div>
 
@@ -418,33 +429,39 @@ export const TemplateModal: React.FC<TemplateModalProps> = ({
                       This template has no dynamic variable tokens.
                     </div>
                   ) : (
-                    <div className="space-y-2.5">
+                    <div className="space-y-2">
                       {Object.keys(paramValues)
                         .sort((a, b) => parseInt(a, 10) - parseInt(b, 10))
                         .map((varId) => {
-                          const varMeta = currentTemplate.variables.find(v => v.id === varId);
-                          const label = varMeta?.name || (varId === '1' ? 'Customer Name' : `Variable {{${varId}}}`);
-                          const placeholder = varMeta?.example || `Value for {{${varId}}}`;
+                          const val = paramValues[varId];
+                          const tplMapping = mappings[currentTemplate.name];
+                          const mappedField = tplMapping?.variable_mappings?.[varId];
+                          const fallback = tplMapping?.fallback_values?.[varId];
+                          const fieldLabel = mappedField
+                            ? (mappedField.startsWith('static:') ? `Static: "${mappedField.slice(7)}"` : mappedField.replace(/_/g, ' '))
+                            : (varId === '1' ? 'First Name (Default)' : `Variable {{${varId}}}`);
 
                           return (
-                            <div key={varId} className="space-y-1">
-                              <div className="flex items-center justify-between text-[11px]">
-                                <span className="font-medium text-foreground">
-                                  {`{{${varId}}}`} • {label}
+                            <div
+                              key={varId}
+                              className="p-2.5 bg-muted/30 border border-border rounded-xl flex items-center justify-between gap-3 text-xs"
+                            >
+                              <div className="flex items-center space-x-2 min-w-0">
+                                <span className="px-1.5 py-0.5 rounded bg-primary/10 text-primary font-mono text-[10px] font-bold shrink-0">
+                                  {`{{${varId}}}`}
                                 </span>
-                                {varMeta?.example && (
-                                  <span className="text-muted-foreground text-[10px]">
-                                    Sample: {varMeta.example}
-                                  </span>
-                                )}
+                                <div className="min-w-0">
+                                  <p className="font-semibold text-foreground text-[11px] capitalize truncate">
+                                    {fieldLabel}
+                                  </p>
+                                  <p className="text-[10px] text-muted-foreground truncate">
+                                    {val ? `Resolved: "${val}"` : (fallback ? `Fallback: "${fallback}"` : 'Empty value')}
+                                  </p>
+                                </div>
                               </div>
-                              <input
-                                type="text"
-                                value={paramValues[varId] || ''}
-                                onChange={(e) => setParamValues((prev) => ({ ...prev, [varId]: e.target.value }))}
-                                placeholder={placeholder}
-                                className="w-full px-3 py-2 bg-card/80 border border-border rounded-xl text-xs text-foreground placeholder:text-muted-foreground focus:outline-hidden focus:ring-1 focus:ring-primary focus:border-primary"
-                              />
+                              <span className="shrink-0 text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-500 font-semibold border border-emerald-500/20">
+                                Auto-filled
+                              </span>
                             </div>
                           );
                         })}

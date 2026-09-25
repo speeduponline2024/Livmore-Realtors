@@ -2,6 +2,9 @@ import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { 
   X, 
   Check, 
+  CheckCheck,
+  Clock,
+  AlertCircle,
   PhoneCall, 
   Calendar, 
   SlidersHorizontal, 
@@ -308,15 +311,24 @@ export const LeadProfileModal: React.FC<LeadProfileModalProps> = ({
       .channel(`lead_modal_realtime_${targetContactId}_${currentLead.id}`)
       .on(
         'postgres_changes',
-        { event: 'INSERT', schema: 'public', table: 'messages', filter: `contact_id=eq.${targetContactId}` },
+        { event: '*', schema: 'public', table: 'messages', filter: `contact_id=eq.${targetContactId}` },
         (payload) => {
-          setLeadMessages(prev => [...prev, payload.new as Message]);
-          // Modal is open, clear unread_count in DB so card never glows while user is viewing
-          supabase
-            .from('conversations')
-            .update({ unread_count: 0 })
-            .eq('contact_id', targetContactId)
-            .then();
+          if (payload.eventType === 'INSERT') {
+            const newMsg = payload.new as Message;
+            setLeadMessages(prev => {
+              if (prev.some(m => m.id === newMsg.id)) return prev;
+              return [...prev, newMsg];
+            });
+            // Modal is open, clear unread_count in DB so card never glows while user is viewing
+            supabase
+              .from('conversations')
+              .update({ unread_count: 0 })
+              .eq('contact_id', targetContactId)
+              .then();
+          } else if (payload.eventType === 'UPDATE') {
+            const updatedMsg = payload.new as Message;
+            setLeadMessages(prev => prev.map(m => (m.id === updatedMsg.id ? updatedMsg : m)));
+          }
         }
       )
       .on(
@@ -1552,14 +1564,19 @@ export const LeadProfileModal: React.FC<LeadProfileModalProps> = ({
                           "px-3 py-2 rounded-2xl shadow-xs leading-relaxed break-words",
                           isInbound
                             ? "bg-card border border-border text-foreground rounded-tl-sm"
+                            : msg.status === 'failed'
+                            ? "bg-rose-500/10 text-foreground border border-rose-500/30 rounded-tr-sm"
                             : isTemplate
                             ? "bg-violet text-white rounded-tr-sm shadow-sm"
                             : "bg-primary/20 text-foreground border border-primary/30 rounded-tr-sm"
                         )}
                       >
                         {isTemplate && (
-                          <span className="block text-[9px] font-bold uppercase tracking-wider opacity-80 mb-0.5">
-                            WhatsApp Template
+                          <span className={cn(
+                            "block text-[9px] font-bold uppercase tracking-wider mb-0.5",
+                            msg.status === 'failed' ? "text-rose-600 dark:text-rose-400" : "opacity-80"
+                          )}>
+                            WhatsApp Template: {msg.template_name || 'APPROVED'}
                           </span>
                         )}
 
@@ -1624,10 +1641,56 @@ export const LeadProfileModal: React.FC<LeadProfileModalProps> = ({
                         )}
 
                         {msg.body && <p className="whitespace-pre-wrap">{msg.body}</p>}
+
+                        {/* Delivery Failure Reason Banner */}
+                        {msg.status === 'failed' && (
+                          <div className="mt-2 p-2 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-[11px] leading-normal flex items-start gap-1.5 shadow-2xs">
+                            <AlertCircle className="w-3.5 h-3.5 mt-0.5 shrink-0 text-rose-600 dark:text-rose-400" />
+                            <div className="min-w-0">
+                              <span className="font-bold block text-rose-800 dark:text-rose-200">WhatsApp Delivery Failed</span>
+                              <span className="break-words opacity-95 text-[10px]">{msg.error_message || "Meta could not deliver this message."}</span>
+                            </div>
+                          </div>
+                        )}
                       </div>
-                      <span className="text-[9px] text-muted-foreground mt-0.5 px-1">
-                        {new Date(msg.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                      </span>
+
+                      {/* Time & Delivery Status */}
+                      <div className="flex items-center space-x-1 text-[9px] text-muted-foreground mt-0.5 px-1">
+                        <span>
+                          {new Date(msg.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                        </span>
+
+                        {!isInbound && (
+                          <span className="inline-flex items-center gap-0.5 ml-1">
+                            {msg.status === 'failed' ? (
+                              <span className="inline-flex items-center gap-0.5 text-rose-600 dark:text-rose-400 font-bold" title={msg.error_message || 'Delivery Failed'}>
+                                <AlertCircle className="w-3 h-3 inline shrink-0" />
+                                <span>Failed</span>
+                              </span>
+                            ) : msg.status === 'read' ? (
+                              <span className="inline-flex items-center gap-0.5" title="Read">
+                                <CheckCheck className="w-3 h-3 text-sky-400 inline shrink-0" />
+                                <span className="opacity-80">Read</span>
+                              </span>
+                            ) : msg.status === 'delivered' ? (
+                              <span className="inline-flex items-center gap-0.5" title="Delivered">
+                                <CheckCheck className="w-3 h-3 text-muted-foreground opacity-90 inline shrink-0" />
+                                <span className="opacity-80">Delivered</span>
+                              </span>
+                            ) : msg.status === 'sent' ? (
+                              <span className="inline-flex items-center gap-0.5" title="Sent to WhatsApp">
+                                <Check className="w-3 h-3 text-muted-foreground opacity-80 inline shrink-0" />
+                                <span className="opacity-75">Sent</span>
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-0.5 opacity-75" title="Sending...">
+                                <Clock className="w-2.5 h-2.5 animate-pulse inline shrink-0" />
+                                <span>Sending</span>
+                              </span>
+                            )}
+                          </span>
+                        )}
+                      </div>
                     </div>
                   );
                 })

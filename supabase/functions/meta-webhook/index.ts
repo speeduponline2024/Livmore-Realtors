@@ -78,16 +78,42 @@ Deno.serve(async (req: Request) => {
       if (value.statuses && value.statuses.length > 0) {
         for (const statusObj of value.statuses) {
           const wamid = statusObj.id;
-          const status = statusObj.status; // "delivered", "read", "failed"
-          const error = statusObj.errors?.[0]?.message || null;
+          const status = statusObj.status; // "sent", "delivered", "read", "failed"
+          let errorText: string | null = null;
 
-          await supabase
+          if (status === "failed") {
+            if (statusObj.errors && statusObj.errors.length > 0) {
+              const err = statusObj.errors[0];
+              const code = err.code ? `[Meta Error ${err.code}] ` : "";
+              const title = err.title || err.message || "Delivery Failed";
+              const detail = err.error_data?.details ? `: ${err.error_data.details}` : "";
+              errorText = `${code}${title}${detail}`.trim();
+            } else {
+              errorText = "WhatsApp delivery failed (rejected by recipient or network)";
+            }
+          }
+
+          const updatePayload: Record<string, unknown> = { status };
+          if (errorText) {
+            updatePayload.error_message = errorText;
+          }
+
+          const { data: updatedMsg } = await supabase
             .from("messages")
-            .update({
-              status: status,
-              error_message: error,
-            })
-            .eq("meta_message_id", wamid);
+            .update(updatePayload)
+            .eq("meta_message_id", wamid)
+            .select("id, conversation_id, template_name, body")
+            .maybeSingle();
+
+          if (status === "failed" && updatedMsg?.conversation_id) {
+            await supabase
+              .from("conversations")
+              .update({
+                last_message_text: `⚠️ [Delivery Failed: ${updatedMsg.template_name || updatedMsg.body?.slice(0, 30) || "Message"}]`,
+                last_message_at: new Date().toISOString(),
+              })
+              .eq("id", updatedMsg.conversation_id);
+          }
         }
       }
 
