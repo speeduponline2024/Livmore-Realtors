@@ -142,7 +142,7 @@ export interface ElevenLabsSettings {
   api_key: string | null;
   agent_id: string | null;
   agent_phone_number_id: string | null;
-  telephony_provider: 'twilio' | 'sip-trunk' | 'exotel';
+  telephony_provider: 'vobiz' | 'sip-trunk' | 'twilio' | 'exotel';
   webhook_secret: string | null;
   is_auto_calling_enabled: boolean;
   openai_api_key?: string | null;

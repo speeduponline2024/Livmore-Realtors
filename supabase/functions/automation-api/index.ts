@@ -2736,9 +2736,27 @@ Be strictly factual, unambiguous, and concise (max 3-4 sentences).`,
         }
       }
 
-      let provider = (elSettings?.telephony_provider || "sip-trunk").toLowerCase().replace(/_/g, "-");
+      let provider = (elSettings?.telephony_provider || "vobiz").toLowerCase().replace(/_/g, "-");
       if (provider === "sip") provider = "sip-trunk";
-      let outboundEndpoint = `https://api.elevenlabs.io/v1/convai/${provider}/outbound-call`;
+
+      // ElevenLabs Outbound API endpoints:
+      // - SIP Trunk / Vobiz: https://api.elevenlabs.io/v1/convai/sip-trunk/outbound-call
+      // - Twilio: https://api.elevenlabs.io/v1/convai/twilio/outbound-call
+      // - Generic / Direct Phone Number: https://api.elevenlabs.io/v1/convai/outbound-call
+      let candidateEndpoints: string[] = [];
+      if (provider === "twilio") {
+        candidateEndpoints = [
+          "https://api.elevenlabs.io/v1/convai/twilio/outbound-call",
+          "https://api.elevenlabs.io/v1/convai/sip-trunk/outbound-call",
+          "https://api.elevenlabs.io/v1/convai/outbound-call",
+        ];
+      } else {
+        // vobiz, sip-trunk, exotel, etc.
+        candidateEndpoints = [
+          "https://api.elevenlabs.io/v1/convai/sip-trunk/outbound-call",
+          "https://api.elevenlabs.io/v1/convai/outbound-call",
+        ];
+      }
 
       console.log(`Triggering ElevenLabs call via ${provider} to ${formattedPhone} with Agent ${elSettings?.agent_id}`);
       console.log(`Dynamic variables keys:`, Object.keys(dynamicVariables));
@@ -2752,31 +2770,43 @@ Be strictly factual, unambiguous, and concise (max 3-4 sentences).`,
         },
       };
 
-      let elResponse = await fetch(outboundEndpoint, {
-        method: "POST",
-        headers: {
-          "xi-api-key": elSettings.api_key,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify(callPayload),
-      });
+      let elResponse: any = null;
+      let elData: any = {};
 
-      let elData = await elResponse.json().catch(() => ({}));
+      for (const endpoint of candidateEndpoints) {
+        try {
+          elResponse = await fetch(endpoint, {
+            method: "POST",
+            headers: {
+              "xi-api-key": elSettings.api_key,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify(callPayload),
+          });
+          elData = await elResponse.json().catch(() => ({}));
 
-      // Fallback: If Twilio rejected because phone number is actually a SIP Trunk
-      if (!elResponse.ok && provider === "twilio" && JSON.stringify(elData).includes("not a Twilio number")) {
-        console.log("Twilio endpoint rejected number. Retrying via sip-trunk endpoint...");
-        provider = "sip-trunk";
-        outboundEndpoint = `https://api.elevenlabs.io/v1/convai/sip-trunk/outbound-call`;
-        elResponse = await fetch(outboundEndpoint, {
-          method: "POST",
-          headers: {
-            "xi-api-key": elSettings.api_key,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify(callPayload),
-        });
-        elData = await elResponse.json().catch(() => ({}));
+          // If successful (HTTP 200/201/etc and success != false)
+          if (elResponse.ok && elData.success !== false) {
+            break;
+          }
+
+          // If 404 Not Found or provider mismatch, try next candidate
+          const errString = JSON.stringify(elData).toLowerCase();
+          if (
+            elResponse.status === 404 ||
+            errString.includes("not found") ||
+            errString.includes("not a twilio number") ||
+            errString.includes("endpoint")
+          ) {
+            console.log(`Endpoint ${endpoint} failed (${elResponse.status}). Trying fallback endpoint...`);
+            continue;
+          }
+
+          // Otherwise it's a specific API rejection (e.g. rate limit, bad payload), break to report error
+          break;
+        } catch (fetchErr) {
+          console.warn(`Fetch error for ${endpoint}:`, fetchErr);
+        }
       }
 
       if (!elResponse.ok || (elData.success === false && elData.message)) {
@@ -2985,7 +3015,7 @@ Be strictly factual, unambiguous, and concise (max 3-4 sentences).`,
 
     // Action 7: Test ElevenLabs Connection
     if (action === "test_elevenlabs") {
-      const { api_key, agent_id } = body;
+      const { api_key, agent_id, agent_phone_number_id, telephony_provider } = body;
 
       if (!api_key || !agent_id) {
         return new Response(JSON.stringify({ error: "Missing API Key or Agent ID" }), {
@@ -3010,9 +3040,43 @@ Be strictly factual, unambiguous, and concise (max 3-4 sentences).`,
         });
       }
 
+      let phoneInfo: any = null;
+      if (agent_phone_number_id) {
+        try {
+          const cleanId = String(agent_phone_number_id).trim();
+          const phoneRes = await fetch("https://api.elevenlabs.io/v1/convai/phone-numbers", {
+            headers: { "xi-api-key": api_key },
+          });
+          if (phoneRes.ok) {
+            const rawPhones = await phoneRes.json();
+            const phoneList = Array.isArray(rawPhones) ? rawPhones : (rawPhones?.phone_numbers || []);
+            const matched = phoneList.find((p: any) => 
+              p.phone_number_id === cleanId || 
+              p.phone_number === cleanId || 
+              p.id === cleanId
+            );
+            if (matched) {
+              phoneInfo = {
+                found: true,
+                phone_number: matched.phone_number || matched.label || cleanId,
+                provider: matched.provider || matched.telephony_provider || "SIP Trunk / Vobiz",
+              };
+            } else {
+              phoneInfo = {
+                found: false,
+                note: `ID '${cleanId}' was not found in your ElevenLabs phone numbers list. Please ensure your Vobiz number is registered in ElevenLabs under Telephony / SIP Trunks.`,
+              };
+            }
+          }
+        } catch (phoneErr) {
+          console.warn("Could not check ElevenLabs phone numbers:", phoneErr);
+        }
+      }
+
       return new Response(JSON.stringify({ 
         success: true, 
         agent_name: elData.name || "ElevenLabs Agent Verified",
+        phone_info: phoneInfo,
         details: elData 
       }), {
         headers: { ...corsHeaders, "Content-Type": "application/json" },

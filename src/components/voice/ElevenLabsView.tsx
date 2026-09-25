@@ -171,7 +171,7 @@ export const ElevenLabsView: React.FC<ElevenLabsViewProps> = ({ onOpenLead }) =>
   const [apiKey, setApiKey] = useState('');
   const [agentId, setAgentId] = useState('');
   const [phoneNumberId, setPhoneNumberId] = useState('');
-  const [telephonyProvider, setTelephonyProvider] = useState<'twilio' | 'sip-trunk' | 'exotel'>('twilio');
+  const [telephonyProvider, setTelephonyProvider] = useState<'vobiz' | 'sip-trunk' | 'twilio' | 'exotel'>('vobiz');
   const [isAutoCall, setIsAutoCall] = useState(false);
 
   // OpenAI Configuration & Variable Mapping
@@ -240,7 +240,7 @@ export const ElevenLabsView: React.FC<ElevenLabsViewProps> = ({ onOpenLead }) =>
         setAgentId(settingsRes.data.agent_id || '');
         setPhoneNumberId(settingsRes.data.agent_phone_number_id || '');
         if (settingsRes.data.telephony_provider) {
-          setTelephonyProvider(settingsRes.data.telephony_provider as 'twilio' | 'sip-trunk' | 'exotel');
+          setTelephonyProvider(settingsRes.data.telephony_provider as 'vobiz' | 'sip-trunk' | 'twilio' | 'exotel');
         }
         setIsAutoCall(settingsRes.data.is_auto_calling_enabled ?? false);
         setOpenaiApiKey(settingsRes.data.openai_api_key || '');
@@ -421,7 +421,8 @@ export const ElevenLabsView: React.FC<ElevenLabsViewProps> = ({ onOpenLead }) =>
     try {
       const { error } = await supabase
         .from('elevenlabs_settings')
-        .update({
+        .upsert({
+          id: settings?.id || 'default',
           api_key: apiKey.trim() || null,
           agent_id: agentId.trim() || null,
           agent_phone_number_id: phoneNumberId.trim() || null,
@@ -430,8 +431,7 @@ export const ElevenLabsView: React.FC<ElevenLabsViewProps> = ({ onOpenLead }) =>
           openai_api_key: openaiApiKey.trim() || null,
           mapped_variables: mappedVariables,
           updated_at: new Date().toISOString(),
-        })
-        .eq('id', settings?.id);
+        });
 
       if (error) throw error;
       toastSuccess('Settings Saved', 'All settings and variable mappings saved successfully.');
@@ -682,15 +682,25 @@ export const ElevenLabsView: React.FC<ElevenLabsViewProps> = ({ onOpenLead }) =>
           action: 'test_elevenlabs',
           api_key: apiKey.trim(),
           agent_id: agentId.trim(),
+          agent_phone_number_id: phoneNumberId.trim() || undefined,
+          telephony_provider: telephonyProvider,
         }),
       });
       const data = await res.json();
       if (!res.ok || !data.success) {
         setStatusMessage({ type: 'error', text: data.error || 'Failed to connect to ElevenLabs Agent' });
       } else {
+        let msg = `Verified! Connected to ElevenLabs Agent: "${data.agent_name || agentId}"`;
+        if (data.phone_info) {
+          if (data.phone_info.found) {
+            msg += ` • Telephony: ${data.phone_info.phone_number} (${data.phone_info.provider || 'Active'})`;
+          } else if (data.phone_info.note) {
+            msg += ` • (${data.phone_info.note})`;
+          }
+        }
         setStatusMessage({
           type: 'success',
-          text: `Verified! Connected to ElevenLabs Agent: "${data.agent_name || agentId}"`,
+          text: msg,
         });
       }
     } catch (err: unknown) {
@@ -1613,46 +1623,87 @@ export const ElevenLabsView: React.FC<ElevenLabsViewProps> = ({ onOpenLead }) =>
                   </div>
 
                   <div>
-                    <label className="text-xs font-semibold text-foreground block mb-1">
-                      Agent Phone Number ID
-                    </label>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="text-xs font-semibold text-foreground">
+                        Agent Phone Number ID / Vobiz Number
+                      </label>
+                      <span className="text-[10px] text-primary font-bold">phnum_... or +91...</span>
+                    </div>
                     <input
                       type="text"
-                      placeholder="e.g. phnum_..."
+                      placeholder="e.g. phnum_... or +91..."
                       value={phoneNumberId}
                       onChange={(e) => setPhoneNumberId(e.target.value)}
                       className="w-full px-3.5 py-2.5 bg-muted/40 border border-border rounded-xl text-xs font-mono text-foreground focus:outline-hidden focus:ring-1 focus:ring-primary/40 focus:border-primary/50 transition-colors"
                     />
+                    <p className="text-[10px] text-muted-foreground mt-1">
+                      Found in ElevenLabs &gt; Telephony / Phone Numbers, or your direct Vobiz SIP number.
+                    </p>
                   </div>
                 </div>
 
                 {/* Telephony Provider Selection */}
                 <div>
-                  <label className="text-xs font-semibold text-foreground block mb-1.5">
-                    Telephony Provider
-                  </label>
-                  <div className="grid grid-cols-3 gap-2">
+                  <div className="flex items-center justify-between mb-1.5">
+                    <label className="text-xs font-semibold text-foreground">
+                      Telephony Provider
+                    </label>
+                    <span className="text-[11px] text-muted-foreground">Select how ElevenLabs dials out</span>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                     {[
-                      { id: 'twilio', label: 'Twilio', desc: 'Twilio Phone Number' },
+                      { id: 'vobiz', label: 'Vobiz', desc: 'India SIP (Recommended)', isRecommended: true },
                       { id: 'sip-trunk', label: 'SIP Trunk', desc: 'Custom SIP Trunk' },
+                      { id: 'twilio', label: 'Twilio', desc: 'Twilio Number' },
                       { id: 'exotel', label: 'Exotel', desc: 'India Telephony' },
                     ].map((p) => (
                       <button
                         key={p.id}
                         type="button"
-                        onClick={() => setTelephonyProvider(p.id as 'twilio' | 'sip-trunk' | 'exotel')}
+                        onClick={() => setTelephonyProvider(p.id as 'vobiz' | 'sip-trunk' | 'twilio' | 'exotel')}
                         className={cn(
-                          "flex flex-col p-2.5 rounded-xl border text-left transition-all cursor-pointer",
+                          "relative flex flex-col p-2.5 rounded-xl border text-left transition-all cursor-pointer",
                           telephonyProvider === p.id
-                            ? "bg-primary/10 border-primary text-foreground font-semibold shadow-2xs"
+                            ? "bg-primary/10 border-primary text-foreground font-semibold shadow-2xs ring-1 ring-primary/40"
                             : "bg-muted/40 border-border text-muted-foreground hover:bg-muted hover:text-foreground"
                         )}
                       >
-                        <span className="text-xs font-bold">{p.label}</span>
-                        <span className="text-[10px] text-muted-foreground">{p.desc}</span>
+                        <div className="flex items-center justify-between">
+                          <span className="text-xs font-bold">{p.label}</span>
+                          {p.isRecommended && (
+                            <span className="text-[9px] font-bold px-1.5 py-0.2 rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
+                              Best
+                            </span>
+                          )}
+                        </div>
+                        <span className="text-[10px] text-muted-foreground mt-0.5">{p.desc}</span>
                       </button>
                     ))}
                   </div>
+
+                  {/* Vobiz Guided Setup Callout */}
+                  {telephonyProvider === 'vobiz' && (
+                    <div className="mt-3 p-3.5 bg-primary/5 border border-primary/20 rounded-xl space-y-2 text-xs">
+                      <div className="flex items-center space-x-1.5 text-primary font-bold text-xs">
+                        <Phone className="w-3.5 h-3.5" />
+                        <span>Vobiz Number Connection Guide</span>
+                      </div>
+                      <ol className="list-decimal list-inside space-y-1.5 text-muted-foreground text-[11px] leading-relaxed">
+                        <li>
+                          In <strong className="text-foreground">ElevenLabs Dashboard</strong>, go to <strong className="text-foreground">Conversational AI &gt; Telephony / Phone Numbers</strong> (or <strong className="text-foreground">SIP Trunks</strong>).
+                        </li>
+                        <li>
+                          Click <strong className="text-foreground">Add SIP Trunk</strong> and enter your <strong className="text-foreground">Vobiz SIP credentials</strong> (SIP Host, Username, Password, and your Vobiz virtual number).
+                        </li>
+                        <li>
+                          Assign this SIP trunk / phone number to your Agent in ElevenLabs. Copy the assigned <code className="text-primary font-mono font-bold bg-primary/10 px-1 py-0.5 rounded">phnum_...</code> (or your Vobiz phone number).
+                        </li>
+                        <li>
+                          Paste your <strong className="text-foreground">API Key</strong>, <strong className="text-foreground">Agent ID</strong>, and <strong className="text-foreground">Phone Number ID</strong> here, then click <strong className="text-foreground">Verify ElevenLabs Agent</strong>.
+                        </li>
+                      </ol>
+                    </div>
+                  )}
                 </div>
 
                 <div className="pt-2 flex items-center justify-end">
@@ -1660,10 +1711,10 @@ export const ElevenLabsView: React.FC<ElevenLabsViewProps> = ({ onOpenLead }) =>
                     type="button"
                     onClick={handleTestAgent}
                     disabled={isVerifying}
-                    className="px-3 py-1.5 rounded-lg border border-border bg-card hover:bg-muted text-xs font-semibold text-foreground transition-colors flex items-center space-x-1.5 cursor-pointer shadow-xs"
+                    className="px-3.5 py-2 rounded-lg border border-border bg-card hover:bg-muted text-xs font-semibold text-foreground transition-colors flex items-center space-x-1.5 cursor-pointer shadow-xs"
                   >
                     <RefreshCw className={cn("w-3.5 h-3.5", isVerifying && "animate-spin text-primary")} />
-                    <span>{isVerifying ? 'Verifying...' : 'Verify ElevenLabs Agent'}</span>
+                    <span>{isVerifying ? 'Verifying...' : 'Verify ElevenLabs Agent & Telephony'}</span>
                   </button>
                 </div>
               </div>
