@@ -90,12 +90,7 @@ Deno.serve(async (req: Request) => {
                           dynamicVars.system__caller_id || 
                           "";
 
-      // 4. Extract call duration and status
-      const durationSecs = metadata.call_duration_secs || data.call_duration_secs || 0;
-      const callSuccessful = analysis.call_successful === "success" || data.status === "done";
-      const status = callSuccessful ? "completed" : (data.status || "failed");
-
-      // 5. Extract transcript
+      // 4. Extract transcript first so we can verify whether customer answered
       const rawTranscript = data.transcript || item.transcript || [];
       const transcript = Array.isArray(rawTranscript)
         ? rawTranscript.map((turn: any) => ({
@@ -104,13 +99,27 @@ Deno.serve(async (req: Request) => {
             time: turn.time_in_call_secs ?? turn.time ?? 0,
           }))
         : [];
+      const hasUserSpeech = transcript.some(
+        (turn: any) => turn.role === "user" && turn.message && String(turn.message).trim().length > 0
+      );
+
+      // 5. Extract call duration and accurate status ('completed' vs 'failed')
+      const durationSecs = metadata.call_duration_secs || data.call_duration_secs || 0;
+      const isCallFailed =
+        data.status === "failed" ||
+        data.status === "error" ||
+        analysis.call_successful === "failure" ||
+        (durationSecs === 0 && !hasUserSpeech);
+      const status = isCallFailed ? "failed" : "completed";
 
       // 6. Extract call summaries & outcome title
       const summaryTitle = analysis.call_summary_title || "";
       const transcriptSummary = analysis.transcript_summary || analysis.call_summary || "";
       const summary = transcriptSummary || 
                       summaryTitle || 
-                      (transcript.length > 0 ? `Voice conversation completed (${durationSecs}s)` : "Call concluded.");
+                      (transcript.length > 0
+                        ? `Voice conversation ${status} (${durationSecs}s)`
+                        : (isCallFailed ? "Call failed or was not answered by the customer." : "Call concluded."));
 
       // 7. Extract structured data collection results (flatten { value, rationale } -> value)
       const dataCollection = analysis.data_collection_results || {};
@@ -421,13 +430,40 @@ Deno.serve(async (req: Request) => {
           : `${durationSecs}s`;
         const outcomeText = summaryTitle || (status === "done" ? "Completed" : status.toUpperCase());
 
-        const noteContent = `📞 AI Voice Call completed at ${callTimeStr} (Duration: ${durationText}). Outcome: ${outcomeText}`;
+        const noteContent = `📞 AI Voice Call ${status === "failed" ? "failed" : "completed"} at ${callTimeStr} (Duration: ${durationText}). Outcome: ${outcomeText}`;
 
         await supabase.from("crm_notes").insert({
           lead_id: leadId,
           author_name: data.agent_name || "ElevenLabs AI Agent",
           content: noteContent.trim(),
         });
+      }
+
+      // 11. Automatically trigger Follow-up Agent Webhook after EVERY call (whether completed or failed)
+      let followupWebhookResult: any = null;
+      if (leadId || toNumber) {
+        try {
+          const fwRes = await fetch(`${supabaseUrl}/functions/v1/automation-api`, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "Authorization": `Bearer ${supabaseServiceKey}`,
+            },
+            body: JSON.stringify({
+              action: "trigger_followup_webhook",
+              lead_id: leadId || undefined,
+              phone_number: toNumber || undefined,
+              call_log_id: callLogId || undefined,
+              trigger_condition: "after_call_finished",
+              call_status: status,
+              call_summary: summary,
+              call_duration: durationSecs,
+            }),
+          });
+          followupWebhookResult = await fwRes.json().catch(() => ({ status: fwRes.status }));
+        } catch (fwErr) {
+          console.error("Failed to trigger Follow-up Agent Webhook after call:", fwErr);
+        }
       }
 
       return new Response(
@@ -437,7 +473,8 @@ Deno.serve(async (req: Request) => {
           call_log_id: callLogId,
           status: status,
           recording_url: recordingUrl,
-          extracted_data_points: extractedDataPoints
+          extracted_data_points: extractedDataPoints,
+          followup_webhook: followupWebhookResult,
         }), 
         {
           status: 200,

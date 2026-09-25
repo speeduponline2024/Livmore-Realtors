@@ -15,6 +15,9 @@ export interface MetaSettings {
 export interface AutomationSettings {
   id: string;
   outbound_webhook_url: string | null;
+  followup_webhook_url?: string | null;
+  is_followup_enabled?: boolean;
+  followup_inactivity_hours?: number;
   inbound_api_key: string | null;
   is_outbound_enabled: boolean;
   created_at: string;

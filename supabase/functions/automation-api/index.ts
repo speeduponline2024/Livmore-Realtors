@@ -310,10 +310,10 @@ Deno.serve(async (req: Request) => {
     const headerStageId = req.headers.get("x-stage-id") || req.headers.get("stage-id");
     const headerLeadId = req.headers.get("x-lead-id") || req.headers.get("lead-id");
 
-    // Fetch automation settings for API key validation
+    // Fetch automation settings for API key validation & webhook URLs
     const { data: autoSettings } = await supabase
       .from("automation_settings")
-      .select("inbound_api_key")
+      .select("*")
       .limit(1)
       .maybeSingle();
 
@@ -1378,25 +1378,77 @@ Deno.serve(async (req: Request) => {
       });
     }
 
-    // Action 4B: Trigger Smart Follow-up Webhook to n8n AI Agent
-    if (action === "trigger_followup_webhook" || action === "dispatch_followup") {
-      const phone_number = body.phone_number || body.phone || body.mobile || body.mobile_number || headerPhone;
-      const lead_id = body.lead_id || headerLeadId;
-      const targetWebhookUrl = body.webhook_url || autoSettings?.outbound_webhook_url;
+    // Reusable Helper: Trigger Smart Follow-up Webhook to n8n AI Agent (for both 24h inactivity and post-call completion/failure)
+    async function executeFollowupAgentWebhook(params: {
+      phone_number?: string;
+      lead_id?: string;
+      webhook_url?: string;
+      call_log_id?: string;
+      trigger_condition?: string;
+      trigger_description?: string;
+      call_status?: string;
+      call_summary?: string;
+      call_duration?: number;
+    }) {
+      const phone_number = params.phone_number;
+      const lead_id = params.lead_id;
+      const call_log_id = params.call_log_id;
 
-      if (!phone_number) {
-        return new Response(JSON.stringify({ error: "Missing phone_number. Phone number is required as the unique identifier per lead." }), {
-          status: 400,
-          headers: { ...corsHeaders, "Content-Type": "application/json" },
-        });
+      // Persist webhook_url into automation_settings.followup_webhook_url if passed from UI
+      if (params.webhook_url && params.webhook_url.trim().startsWith("http") && autoSettings?.id) {
+        if (autoSettings.followup_webhook_url !== params.webhook_url.trim()) {
+          await supabase
+            .from("automation_settings")
+            .update({ followup_webhook_url: params.webhook_url.trim(), updated_at: new Date().toISOString() })
+            .eq("id", autoSettings.id);
+          autoSettings.followup_webhook_url = params.webhook_url.trim();
+        }
       }
 
-      const cleanPhone = String(phone_number).replace(/\D/g, "");
-      const last10 = cleanPhone.slice(-10);
+      const targetWebhookUrl = params.webhook_url || autoSettings?.followup_webhook_url;
 
-      // 1. Resolve Contact
+      // Idempotency guard per call_log_id: ensure follow-up agent is triggered at most ONCE per finished call
+      let targetCallLog: any = null;
+      if (call_log_id) {
+        const { data: existingLog } = await supabase
+          .from("call_logs")
+          .select("*")
+          .eq("id", call_log_id)
+          .maybeSingle();
+
+        targetCallLog = existingLog;
+        if (existingLog?.analysis?.followup_webhook_triggered === true) {
+          return {
+            success: true,
+            skipped_duplicate: true,
+            message: "Follow-up webhook already triggered for this call_log_id.",
+          };
+        }
+      }
+
+      // 1. Resolve Contact & Lead
       let contact: any = null;
-      if (cleanPhone) {
+      let lead: any = null;
+      let cleanPhone = phone_number ? String(phone_number).replace(/\D/g, "") : "";
+      let last10 = cleanPhone.slice(-10);
+
+      if (lead_id) {
+        const { data: lData } = await supabase
+          .from("crm_leads")
+          .select("*, contact:contacts(*), stage:crm_stages(*)")
+          .eq("id", lead_id)
+          .maybeSingle();
+        lead = lData;
+        if (lead?.contact) {
+          contact = lead.contact;
+          if (!cleanPhone && contact.phone_number) {
+            cleanPhone = String(contact.phone_number).replace(/\D/g, "");
+            last10 = cleanPhone.slice(-10);
+          }
+        }
+      }
+
+      if (!contact && cleanPhone) {
         const { data: cData } = await supabase
           .from("contacts")
           .select("*")
@@ -1405,17 +1457,7 @@ Deno.serve(async (req: Request) => {
         contact = cData;
       }
 
-      // 2. Resolve Lead
-      let lead: any = null;
-      if (lead_id) {
-        const { data: lData } = await supabase
-          .from("crm_leads")
-          .select("*, contact:contacts(*), stage:crm_stages(*)")
-          .eq("id", lead_id)
-          .maybeSingle();
-        lead = lData;
-        if (!contact && lead?.contact) contact = lead.contact;
-      } else if (contact) {
+      if (!lead && contact) {
         const { data: lData } = await supabase
           .from("crm_leads")
           .select("*, stage:crm_stages(*)")
@@ -1424,14 +1466,30 @@ Deno.serve(async (req: Request) => {
         lead = lData;
       }
 
-      if (!contact && !lead) {
-        return new Response(JSON.stringify({ error: "Contact or Lead not found" }), {
-          status: 404,
-          headers: { ...corsHeaders, "Content-Type": "application/json" },
-        });
+      if (!cleanPhone && targetCallLog?.to_number) {
+        cleanPhone = String(targetCallLog.to_number).replace(/\D/g, "");
+        last10 = cleanPhone.slice(-10);
       }
 
-      // 3. Retrieve All Messages for this contact
+      if (!contact && !lead && !cleanPhone) {
+        return { error: "Contact or Lead or phone_number not found", status: 404 };
+      }
+
+      // Mark call_log as triggered immediately to prevent duplicate concurrent dispatches
+      if (call_log_id && targetCallLog) {
+        await supabase
+          .from("call_logs")
+          .update({
+            analysis: {
+              ...(targetCallLog.analysis || {}),
+              followup_webhook_triggered: true,
+              followup_webhook_triggered_at: new Date().toISOString(),
+            },
+          })
+          .eq("id", call_log_id);
+      }
+
+      // 2. Retrieve All Messages for this contact
       let messages: any[] = [];
       if (contact?.id) {
         const { data: mData } = await supabase
@@ -1443,8 +1501,6 @@ Deno.serve(async (req: Request) => {
         messages = mData || [];
       }
 
-      // Format conversation_history as a SINGLE STRING with timestamps
-      // Customer: "Customer", Sent by us (human/AI): "Business", Templates: "Business (Template: <name>)"
       const conversationHistory = messages.length > 0
         ? messages.map((m: any) => {
             let timeStr = m.created_at;
@@ -1457,9 +1513,7 @@ Deno.serve(async (req: Request) => {
                 minute: "2-digit",
                 hour12: true,
               });
-            } catch {
-              // fallback
-            }
+            } catch {}
 
             let role = "Customer";
             if (m.direction === "outbound" || m.sender_type === "agent" || m.sender_type === "system") {
@@ -1475,7 +1529,7 @@ Deno.serve(async (req: Request) => {
           }).join("\n")
         : "No conversation messages recorded yet.";
 
-      // 4. Retrieve Call Logs for this lead/contact
+      // 3. Retrieve Call Logs for this lead/contact
       let calls: any[] = [];
       let callQuery = supabase
         .from("call_logs")
@@ -1484,16 +1538,17 @@ Deno.serve(async (req: Request) => {
 
       if (lead?.id && contact?.id) {
         callQuery = callQuery.or(`lead_id.eq.${lead.id},contact_id.eq.${contact.id},to_number.ilike.%${last10}%`);
+      } else if (lead?.id) {
+        callQuery = callQuery.eq("lead_id", lead.id);
       } else if (contact?.id) {
         callQuery = callQuery.or(`contact_id.eq.${contact.id},to_number.ilike.%${last10}%`);
-      } else if (cleanPhone) {
+      } else if (last10) {
         callQuery = callQuery.ilike("to_number", `%${last10}%`);
       }
 
       const { data: cLogs } = await callQuery;
       calls = cLogs || [];
 
-      // Format call_history as a SINGLE STRING (Call 1, Call 2 with date/time and summary)
       const callHistory = calls.length > 0
         ? calls.map((c: any, idx: number) => {
             let dateStr = c.created_at;
@@ -1509,12 +1564,12 @@ Deno.serve(async (req: Request) => {
             } catch {}
             const duration = c.duration_seconds != null ? `${c.duration_seconds}s` : "0s";
             const status = c.status || "completed";
-            const summaryText = c.summary?.trim() || "Call completed with no summary available.";
+            const summaryText = c.summary?.trim() || (status === "failed" ? "Call failed or was not answered by customer." : "Call completed with no summary available.");
             return `Call ${idx + 1} (${dateStr}): Status: ${status} | Duration: ${duration}\nSummary: ${summaryText}`;
           }).join("\n\n")
         : "No call history recorded yet.";
 
-      // 5. Retrieve & Format Previous Follow-up Information as a SINGLE STRING
+      // 4. Retrieve & Format Previous Follow-up Information
       let previousFollowupsStr = "No previous follow-up recorded yet.";
       const rawFollowups: any[] = [];
 
@@ -1579,16 +1634,7 @@ Deno.serve(async (req: Request) => {
         }).join("\n\n");
       }
 
-      // Calculate last_activity_at
-      const lastMsgDate = messages.length > 0 ? messages[messages.length - 1].created_at : contact?.last_message_at;
-      const lastCallDate = calls.length > 0 ? calls[calls.length - 1].created_at : null;
-      let lastActivityAt = lastMsgDate || contact?.created_at || new Date().toISOString();
-      if (lastCallDate && new Date(lastCallDate).getTime() > new Date(lastActivityAt).getTime()) {
-        lastActivityAt = lastCallDate;
-      }
-
-      // 6. Construct Outbound Webhook Payload with discrete top-level variables matching user requirement:
-      // 1st: event, 2nd: timestamp, 3rd: phone_number, then lead_stage, then source, contact_name, etc.
+      // 5. Construct Outbound Webhook Payload
       const leadStage = lead?.stage?.name || "Lead";
       const customVars = lead?.custom_variables || {};
       const leadSource = lead?.source || customVars.source || customVars.lead_source || "WhatsApp Inbound";
@@ -1598,9 +1644,13 @@ Deno.serve(async (req: Request) => {
       const preferredLocation = lead?.preferred_location || customVars.preferred_location || null;
       const preferredCallTime = lead?.preferred_call_time || customVars.call_preferred_time || customVars.preferred_call_time || null;
       const siteVisitTime = customVars.site_visit_time || customVars.site_visit_datetime || null;
+      const latestCall = calls.length > 0 ? calls[calls.length - 1] : null;
+      const resolvedCallStatus = params.call_status || latestCall?.status || lead?.call_status || null;
+      const resolvedCallSummary = params.call_summary || latestCall?.summary || null;
+      const condition = params.trigger_condition || "24h_inactivity";
 
       const followupPayload = {
-        event: "followup_trigger_due",
+        event: condition === "after_call_finished" ? "after_call_followup_trigger" : "followup_trigger_due",
         timestamp: new Date().toISOString(),
         phone_number: contact?.phone_number || cleanPhone,
         lead_stage: leadStage,
@@ -1611,12 +1661,21 @@ Deno.serve(async (req: Request) => {
         preferred_location: preferredLocation,
         preferred_call_time: preferredCallTime,
         site_visit_time: siteVisitTime,
+        call_status: resolvedCallStatus,
+        call_summary: resolvedCallSummary,
         conversation_history: conversationHistory,
         call_history: callHistory,
         previous_followups: previousFollowupsStr,
         trigger: {
-          condition: "24h_inactivity",
-          description: "Follow-up triggered: 24 hours of inactivity across all communication",
+          condition: condition,
+          description: params.trigger_description || (
+            condition === "after_call_finished"
+              ? `Follow-up triggered automatically after voice call finished (status: ${resolvedCallStatus || "completed"})`
+              : "Follow-up triggered: 24 hours of inactivity across all communication"
+          ),
+          call_log_id: call_log_id || latestCall?.id || null,
+          call_status: resolvedCallStatus,
+          call_duration: params.call_duration ?? latestCall?.duration_seconds ?? null,
         },
         contact: {
           name: contactName,
@@ -1628,12 +1687,13 @@ Deno.serve(async (req: Request) => {
           budget: budget,
           configuration: configuration,
           preferred_call_time: preferredCallTime,
+          call_status: resolvedCallStatus,
           custom_variables: customVars,
         },
         custom_variables: customVars,
       };
 
-      // 7. Dispatch Webhook if URL provided
+      // 6. Dispatch Webhook if URL is configured
       let webhookDispatched = false;
       let webhookStatus = 0;
       let webhookError = null;
@@ -1655,13 +1715,48 @@ Deno.serve(async (req: Request) => {
         }
       }
 
-      return new Response(JSON.stringify({
+      return {
         success: true,
         webhook_dispatched: webhookDispatched,
         webhook_status: webhookStatus,
         webhook_error: webhookError,
+        webhook_url_used: targetWebhookUrl || null,
         payload: followupPayload,
-      }), {
+      };
+    }
+
+    // Action 4B: Trigger Smart Follow-up Webhook to n8n AI Agent
+    if (action === "trigger_followup_webhook" || action === "dispatch_followup") {
+      const phone_number = body.phone_number || body.phone || body.mobile || body.mobile_number || headerPhone;
+      const lead_id = body.lead_id || headerLeadId;
+
+      if (!phone_number && !lead_id) {
+        return new Response(JSON.stringify({ error: "Missing phone_number or lead_id." }), {
+          status: 400,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      const result = await executeFollowupAgentWebhook({
+        phone_number,
+        lead_id,
+        webhook_url: body.webhook_url,
+        call_log_id: body.call_log_id,
+        trigger_condition: body.trigger_condition || "24h_inactivity",
+        trigger_description: body.trigger_description,
+        call_status: body.call_status,
+        call_summary: body.call_summary,
+        call_duration: body.call_duration,
+      });
+
+      if (result.error) {
+        return new Response(JSON.stringify({ error: result.error }), {
+          status: result.status || 400,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      return new Response(JSON.stringify(result), {
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
     }
@@ -2910,6 +3005,21 @@ Be strictly factual, unambiguous, and concise (max 3-4 sentences).`,
             .eq("id", targetLead.id);
         }
 
+        // Trigger Follow-up Agent Webhook automatically on call failure
+        try {
+          await executeFollowupAgentWebhook({
+            lead_id: targetLead?.id || undefined,
+            phone_number: formattedPhone,
+            call_log_id: failedLog?.id,
+            trigger_condition: "after_call_finished",
+            call_status: "failed",
+            call_summary: `Call failed to connect: ${errorReason}`,
+            call_duration: 0,
+          });
+        } catch (fErr) {
+          console.error("Follow-up webhook error after failed dispatch:", fErr);
+        }
+
         return { 
           success: false, 
           error: errorReason, 
@@ -2956,6 +3066,96 @@ Be strictly factual, unambiguous, and concise (max 3-4 sentences).`,
           .eq("id", targetLead.id);
       }
 
+      // Background watcher: Ensure that if ElevenLabs webhook does not fire (e.g., unanswered/rejected call),
+      // we still reconcile the call status and trigger the Follow-up Agent once the call finishes.
+      const backgroundMonitor = async () => {
+        for (const waitMs of [45000, 55000]) {
+          await new Promise((r) => setTimeout(r, waitMs));
+          if (!callLog?.id) break;
+          const { data: latestLog } = await supabase
+            .from("call_logs")
+            .select("*")
+            .eq("id", callLog.id)
+            .maybeSingle();
+
+          if (!latestLog) break;
+          if (latestLog.analysis?.followup_webhook_triggered === true) break;
+
+          if (latestLog.status !== "in-progress") {
+            await executeFollowupAgentWebhook({
+              lead_id: latestLog.lead_id || undefined,
+              phone_number: latestLog.to_number || formattedPhone,
+              call_log_id: latestLog.id,
+              trigger_condition: "after_call_finished",
+              call_status: latestLog.status,
+              call_summary: latestLog.summary,
+              call_duration: latestLog.duration_seconds || 0,
+            });
+            break;
+          }
+
+          if (conversationId && elSettings?.api_key) {
+            try {
+              const convRes = await fetch(`https://api.elevenlabs.io/v1/convai/conversations/${conversationId}`, {
+                headers: { "xi-api-key": elSettings.api_key },
+              });
+              if (convRes.ok) {
+                const convData = await convRes.json();
+                const cStatus = String(convData.status || "").toLowerCase();
+                if (cStatus === "done" || cStatus === "failed" || cStatus === "error") {
+                  const metadata = convData.metadata || {};
+                  const analysis = convData.analysis || {};
+                  const rawT = Array.isArray(convData.transcript) ? convData.transcript : [];
+                  const hasUserSpeech = rawT.some((t: any) => t.role === "user" && t.message && String(t.message).trim().length > 0);
+                  const durationSecs = metadata.call_duration_secs || 0;
+                  const isFailed = cStatus === "failed" || cStatus === "error" || analysis.call_successful === "failure" || (durationSecs === 0 && !hasUserSpeech);
+                  const finalStatus = isFailed ? "failed" : "completed";
+                  const summary = analysis.transcript_summary || analysis.call_summary || analysis.call_summary_title || (isFailed ? "Call failed or went unanswered." : "Call completed");
+
+                  await supabase
+                    .from("call_logs")
+                    .update({
+                      status: finalStatus,
+                      duration_seconds: durationSecs,
+                      summary: summary,
+                      call_ended_at: new Date().toISOString(),
+                    })
+                    .eq("id", latestLog.id);
+
+                  if (latestLog.lead_id) {
+                    await supabase
+                      .from("crm_leads")
+                      .update({
+                        call_status: finalStatus,
+                        updated_at: new Date().toISOString(),
+                      })
+                      .eq("id", latestLog.lead_id)
+                      .eq("call_status", "calling");
+                  }
+
+                  await executeFollowupAgentWebhook({
+                    lead_id: latestLog.lead_id || undefined,
+                    phone_number: latestLog.to_number || formattedPhone,
+                    call_log_id: latestLog.id,
+                    trigger_condition: "after_call_finished",
+                    call_status: finalStatus,
+                    call_summary: summary,
+                    call_duration: durationSecs,
+                  });
+                  break;
+                }
+              }
+            } catch (pollErr) {
+              console.warn("Background ElevenLabs poll warning:", pollErr);
+            }
+          }
+        }
+      };
+
+      if (typeof (globalThis as any).EdgeRuntime !== "undefined" && typeof (globalThis as any).EdgeRuntime.waitUntil === "function") {
+        (globalThis as any).EdgeRuntime.waitUntil(backgroundMonitor());
+      }
+
       return { 
         success: true, 
         conversation_id: conversationId,
@@ -2993,7 +3193,7 @@ Be strictly factual, unambiguous, and concise (max 3-4 sentences).`,
       });
     }
 
-    // Action 6B: Dispatch Due Scheduled Calls (preferred_call_time <= NOW)
+    // Action 6B: Dispatch Due Scheduled Calls (preferred_call_time <= NOW) & Reconcile Finished/Stale Calls
     if (action === "dispatch_due_calls") {
       const force = body.force ?? false;
 
@@ -3003,11 +3203,84 @@ Be strictly factual, unambiguous, and concise (max 3-4 sentences).`,
         .limit(1)
         .maybeSingle();
 
+      // Step 1: Reconcile any in-progress calls older than 90 seconds (e.g. unanswered/rejected calls where ElevenLabs webhook didn't fire)
+      // and ensure Follow-up Agent Webhook is triggered for any completed/failed calls that haven't triggered it yet.
+      const staleCutoffIso = new Date(Date.now() - 90 * 1000).toISOString();
+      const { data: staleCalls } = await supabase
+        .from("call_logs")
+        .select("*")
+        .eq("status", "in-progress")
+        .lte("created_at", staleCutoffIso)
+        .limit(10);
+
+      for (const sLog of staleCalls || []) {
+        let finalStatus = "failed";
+        let durationSecs = sLog.duration_seconds || 0;
+        let summary = "Call failed or was not answered by the customer.";
+
+        if (sLog.elevenlabs_conversation_id && elSettings?.api_key) {
+          try {
+            const convRes = await fetch(`https://api.elevenlabs.io/v1/convai/conversations/${sLog.elevenlabs_conversation_id}`, {
+              headers: { "xi-api-key": elSettings.api_key },
+            });
+            if (convRes.ok) {
+              const convData = await convRes.json();
+              const cStatus = String(convData.status || "").toLowerCase();
+              if (cStatus === "in-progress" || cStatus === "processing") {
+                // Only keep waiting if less than 5 minutes old
+                const ageMs = Date.now() - new Date(sLog.created_at).getTime();
+                if (ageMs < 5 * 60 * 1000) continue;
+              }
+              const metadata = convData.metadata || {};
+              const analysis = convData.analysis || {};
+              const rawT = Array.isArray(convData.transcript) ? convData.transcript : [];
+              const hasUserSpeech = rawT.some((t: any) => t.role === "user" && t.message && String(t.message).trim().length > 0);
+              durationSecs = metadata.call_duration_secs || 0;
+              const isFailed = cStatus === "failed" || cStatus === "error" || analysis.call_successful === "failure" || (durationSecs === 0 && !hasUserSpeech);
+              finalStatus = isFailed ? "failed" : "completed";
+              summary = analysis.transcript_summary || analysis.call_summary || analysis.call_summary_title || (isFailed ? "Call failed or went unanswered." : "Call completed");
+            }
+          } catch {}
+        }
+
+        await supabase
+          .from("call_logs")
+          .update({
+            status: finalStatus,
+            duration_seconds: durationSecs,
+            summary: summary,
+            call_ended_at: new Date().toISOString(),
+          })
+          .eq("id", sLog.id);
+
+        if (sLog.lead_id) {
+          await supabase
+            .from("crm_leads")
+            .update({
+              call_status: finalStatus,
+              updated_at: new Date().toISOString(),
+            })
+            .eq("id", sLog.lead_id)
+            .eq("call_status", "calling");
+        }
+
+        await executeFollowupAgentWebhook({
+          lead_id: sLog.lead_id || undefined,
+          phone_number: sLog.to_number || undefined,
+          call_log_id: sLog.id,
+          trigger_condition: "after_call_finished",
+          call_status: finalStatus,
+          call_summary: summary,
+          call_duration: durationSecs,
+        });
+      }
+
       if (!elSettings?.is_auto_calling_enabled && !force) {
         return new Response(JSON.stringify({ 
           success: false, 
           message: "Auto-calling is disabled in settings. Enable auto-calling or pass force: true.",
-          dispatched_count: 0
+          dispatched_count: 0,
+          reconciled_stale_calls: (staleCalls || []).length,
         }), {
           headers: { ...corsHeaders, "Content-Type": "application/json" },
         });
@@ -3080,6 +3353,7 @@ Be strictly factual, unambiguous, and concise (max 3-4 sentences).`,
         total_due: (dueLeads || []).length,
         dispatched_count: dispatchResults.filter(r => r.success).length,
         failed_count: dispatchResults.filter(r => !r.success).length,
+        reconciled_stale_calls: (staleCalls || []).length,
         results: dispatchResults,
       }), {
         headers: { ...corsHeaders, "Content-Type": "application/json" },
@@ -3230,9 +3504,15 @@ Be strictly factual, unambiguous, and concise (max 3-4 sentences).`,
       const transcript = Array.isArray(convData.transcript)
         ? convData.transcript.map((t: any) => ({ role: t.role, message: t.message, time: t.time_in_call_secs }))
         : [];
+      const hasUserSpeech = transcript.some((t: any) => t.role === "user" && t.message && String(t.message).trim().length > 0);
       const durationSecs = metadata.call_duration_secs || 0;
-      const status = analysis.call_successful === "success" || convData.status === "done" ? "completed" : "failed";
-      const summary = analysis.transcript_summary || analysis.call_summary || analysis.call_summary_title || "Call completed";
+      const isCallFailed =
+        convData.status === "failed" ||
+        convData.status === "error" ||
+        analysis.call_successful === "failure" ||
+        (durationSecs === 0 && !hasUserSpeech);
+      const status = isCallFailed ? "failed" : "completed";
+      const summary = analysis.transcript_summary || analysis.call_summary || analysis.call_summary_title || (isCallFailed ? "Call failed or went unanswered." : "Call completed");
       const summaryTitle = analysis.call_summary_title || "";
 
       // Extract data points
@@ -3279,6 +3559,12 @@ Be strictly factual, unambiguous, and concise (max 3-4 sentences).`,
       }
 
       // Update call_logs
+      const { data: existingSyncLog } = await supabase
+        .from("call_logs")
+        .select("*")
+        .eq("elevenlabs_conversation_id", conversationId)
+        .maybeSingle();
+
       const { data: updatedLog } = await supabase
         .from("call_logs")
         .update({
@@ -3287,6 +3573,7 @@ Be strictly factual, unambiguous, and concise (max 3-4 sentences).`,
           transcript: transcript,
           summary: summary,
           analysis: {
+            ...(existingSyncLog?.analysis || {}),
             ...analysis,
             summary_title: summaryTitle,
             extracted_variables: extractedDataPoints,
@@ -3367,6 +3654,23 @@ Be strictly factual, unambiguous, and concise (max 3-4 sentences).`,
           leadUpdates.custom_variables = { ...(curLead?.custom_variables || {}), ...extractedDataPoints };
         }
         await supabase.from("crm_leads").update(leadUpdates).eq("id", updatedLog.lead_id);
+      }
+
+      // Automatically trigger Follow-up Agent Webhook after call completion/failure (idempotent per call_log_id)
+      if (updatedLog?.id) {
+        try {
+          await executeFollowupAgentWebhook({
+            lead_id: updatedLog.lead_id || undefined,
+            phone_number: updatedLog.to_number || undefined,
+            call_log_id: updatedLog.id,
+            trigger_condition: "after_call_finished",
+            call_status: status,
+            call_summary: summary,
+            call_duration: durationSecs,
+          });
+        } catch (fErr) {
+          console.error("Follow-up webhook trigger error in sync_conversation:", fErr);
+        }
       }
 
       return new Response(JSON.stringify({ success: true, log: updatedLog, extracted: extractedDataPoints }), {

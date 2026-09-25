@@ -112,7 +112,7 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
   const fetchData = async () => {
     try {
       setIsLoading(true);
-      const [tasksRes, stagesRes, leadsRes] = await Promise.all([
+      const [tasksRes, stagesRes, leadsRes, autoSettingsRes] = await Promise.all([
         supabase
           .from('crm_tasks')
           .select(`
@@ -139,11 +139,43 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
             notes:crm_notes(*)
           `)
           .order('updated_at', { ascending: false }),
+        supabase
+          .from('automation_settings')
+          .select('*')
+          .limit(1)
+          .maybeSingle(),
       ]);
 
       if (tasksRes.data) setTasks(tasksRes.data as unknown as EnrichedTask[]);
       if (stagesRes.data) setStages(stagesRes.data);
       if (leadsRes.data) setLeads(leadsRes.data as unknown as CrmLead[]);
+
+      // Sync Follow-up Webhook Settings between Supabase automation_settings and localStorage
+      if (autoSettingsRes.data) {
+        const dbUrl = autoSettingsRes.data.followup_webhook_url;
+        const localSettings = getFollowupSettings();
+        if (dbUrl && dbUrl.trim()) {
+          const merged: FollowupSettings = {
+            webhook_url: dbUrl.trim(),
+            is_enabled: autoSettingsRes.data.is_followup_enabled ?? localSettings.is_enabled ?? true,
+            inactivity_hours: autoSettingsRes.data.followup_inactivity_hours ?? localSettings.inactivity_hours ?? 24,
+            updated_at: autoSettingsRes.data.updated_at,
+          };
+          saveFollowupSettings(merged);
+          setFollowupSettings(merged);
+        } else if (localSettings.webhook_url) {
+          // Push localStorage URL up to Supabase so backend edge functions can use it for post-call triggers
+          await supabase
+            .from('automation_settings')
+            .update({
+              followup_webhook_url: localSettings.webhook_url.trim(),
+              is_followup_enabled: localSettings.is_enabled ?? true,
+              followup_inactivity_hours: localSettings.inactivity_hours ?? 24,
+              updated_at: new Date().toISOString(),
+            })
+            .eq('id', autoSettingsRes.data.id);
+        }
+      }
     } catch (err) {
       console.error('Error fetching followups:', err);
     } finally {
@@ -400,7 +432,7 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
   };
 
   // Save Settings Handler
-  const handleSaveSettings = () => {
+  const handleSaveSettings = async () => {
     setIsSavingSettings(true);
     try {
       const updated = {
@@ -409,7 +441,27 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
       };
       saveFollowupSettings(updated);
       setFollowupSettings(updated);
-      toastSuccess('Follow-up settings saved successfully!');
+
+      // Persist to Supabase automation_settings so backend edge functions can trigger follow-ups after calls
+      const { data: existingAuto } = await supabase
+        .from('automation_settings')
+        .select('id')
+        .limit(1)
+        .maybeSingle();
+
+      if (existingAuto?.id) {
+        await supabase
+          .from('automation_settings')
+          .update({
+            followup_webhook_url: updated.webhook_url.trim(),
+            is_followup_enabled: updated.is_enabled,
+            followup_inactivity_hours: updated.inactivity_hours,
+            updated_at: updated.updated_at,
+          })
+          .eq('id', existingAuto.id);
+      }
+
+      toastSuccess('Follow-up settings saved & synced to cloud successfully!');
     } catch (err) {
       console.error('Error saving settings:', err);
       toastError('Failed to save settings.');

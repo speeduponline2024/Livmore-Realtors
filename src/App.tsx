@@ -70,7 +70,39 @@ export function App() {
       ]);
 
       if (metaRes.data) setMetaSettings(metaRes.data);
-      if (autoRes.data) setAutomationSettings(autoRes.data);
+      if (autoRes.data) {
+        setAutomationSettings(autoRes.data);
+        try {
+          const rawLocal = localStorage.getItem('livmore_followup_settings_v2');
+          if (rawLocal) {
+            const parsedLocal = JSON.parse(rawLocal);
+            if (parsedLocal?.webhook_url && !autoRes.data.followup_webhook_url) {
+              supabase
+                .from('automation_settings')
+                .update({
+                  followup_webhook_url: parsedLocal.webhook_url,
+                  is_followup_enabled: parsedLocal.is_enabled ?? true,
+                  followup_inactivity_hours: parsedLocal.inactivity_hours ?? 24,
+                  updated_at: new Date().toISOString(),
+                })
+                .eq('id', autoRes.data.id)
+                .then(() => {});
+            } else if (autoRes.data.followup_webhook_url && parsedLocal?.webhook_url !== autoRes.data.followup_webhook_url) {
+              localStorage.setItem(
+                'livmore_followup_settings_v2',
+                JSON.stringify({
+                  ...parsedLocal,
+                  webhook_url: autoRes.data.followup_webhook_url,
+                  is_enabled: autoRes.data.is_followup_enabled ?? parsedLocal.is_enabled ?? true,
+                  inactivity_hours: autoRes.data.followup_inactivity_hours ?? parsedLocal.inactivity_hours ?? 24,
+                })
+              );
+            }
+          }
+        } catch {
+          // ignore sync errors
+        }
+      }
       if (convsRes.data) {
         const totalUnread = convsRes.data.reduce((acc, c) => acc + (c.unread_count || 0), 0);
         setUnreadCount(totalUnread);
