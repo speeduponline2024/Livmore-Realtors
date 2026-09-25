@@ -441,6 +441,75 @@ Deno.serve(async (req: Request) => {
           });
         }
 
+        // If lead_stage / stage was extracted from ElevenLabs call, advance CRM pipeline stage
+        const rawStageCandidate =
+          extractedDataPoints.lead_stage ||
+          extractedDataPoints.stage ||
+          extractedDataPoints.stage_name ||
+          extractedDataPoints.pipeline_stage ||
+          extractedDataPoints.conversation_stage ||
+          extractedDataPoints.leadStage;
+
+        if (rawStageCandidate && typeof rawStageCandidate === "string" && rawStageCandidate.trim()) {
+          const cleanStg = rawStageCandidate.trim();
+          const lowerStg = cleanStg.toLowerCase();
+          if (!["null", "undefined", "n/a", "none", "nil", "-", "false", "true", "unknown"].includes(lowerStg)) {
+            const slugified = lowerStg.replace(/[\s_]+/g, "-").replace(/[^a-z0-9-]/g, "").replace(/-+/g, "-").replace(/^-|-$/g, "");
+            const normAlpha = lowerStg.replace(/[^a-z0-9]/g, "");
+
+            const { data: allStages } = await supabase
+              .from("crm_stages")
+              .select("id, slug, name, position")
+              .order("position", { ascending: true });
+
+            const stageList = allStages || [];
+            let matchedStage =
+              stageList.find((s: any) => s.slug?.toLowerCase() === slugified) ||
+              stageList.find((s: any) => s.name?.toLowerCase() === lowerStg) ||
+              stageList.find((s: any) => s.name?.toLowerCase().replace(/[^a-z0-9]/g, "") === normAlpha) ||
+              (normAlpha.length >= 4
+                ? stageList.find((s: any) => {
+                    const sNameNorm = (s.name || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+                    const sSlugNorm = (s.slug || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+                    return (
+                      (sNameNorm && (sNameNorm.includes(normAlpha) || normAlpha.includes(sNameNorm))) ||
+                      (sSlugNorm && (sSlugNorm.includes(normAlpha) || normAlpha.includes(sSlugNorm)))
+                    );
+                  })
+                : null);
+
+            if (!matchedStage && cleanStg.length >= 2 && cleanStg.length <= 60 && slugified.length >= 2) {
+              const palette = [
+                "#3b82f6", "#06b6d4", "#8b5cf6", "#eab308", "#14b8a6",
+                "#f97316", "#ec4899", "#6366f1", "#10b981", "#f59e0b",
+                "#0ea5e9", "#a855f7", "#22c55e", "#ef4444"
+              ];
+              const nextPos = stageList.length > 0 ? Math.max(...stageList.map((s: any) => Number(s.position) || 0)) + 1 : 0;
+              const displayTitle = cleanStg.includes("_") || cleanStg === cleanStg.toLowerCase()
+                ? cleanStg.replace(/[_-]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase())
+                : cleanStg;
+
+              const { data: createdStage } = await supabase
+                .from("crm_stages")
+                .insert({
+                  name: displayTitle,
+                  slug: slugified,
+                  position: nextPos,
+                  color: palette[nextPos % palette.length],
+                })
+                .select("id, slug, name")
+                .maybeSingle();
+
+              if (createdStage) matchedStage = createdStage;
+            }
+
+            if (matchedStage?.id) {
+              leadUpdates.stage_id = matchedStage.id;
+              extractedDataPoints.lead_stage = matchedStage.name;
+            }
+          }
+        }
+
         // Merge all extracted data points into custom_variables
         if (Object.keys(extractedDataPoints).length > 0) {
           const { data: curLead } = await supabase
@@ -450,21 +519,6 @@ Deno.serve(async (req: Request) => {
             .single();
           const existingVars = curLead?.custom_variables || {};
           leadUpdates.custom_variables = { ...existingVars, ...extractedDataPoints };
-        }
-
-        // If lead_stage was extracted, attempt to advance CRM pipeline stage
-        if (extractedDataPoints.lead_stage) {
-          const stageSlug = String(extractedDataPoints.lead_stage).toLowerCase().replace(/[^a-z0-9]/g, "_");
-          const { data: stageMatch } = await supabase
-            .from("crm_stages")
-            .select("id")
-            .or(`slug.ilike.%${stageSlug}%,name.ilike.%${extractedDataPoints.lead_stage}%`)
-            .limit(1)
-            .maybeSingle();
-
-          if (stageMatch?.id) {
-            leadUpdates.stage_id = stageMatch.id;
-          }
         }
 
         // If lead_score or priority indicator was provided

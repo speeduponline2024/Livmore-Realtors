@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import { 
   MessageSquare, 
   ChevronRight, 
@@ -37,6 +37,74 @@ export const CrmKanban: React.FC<CrmKanbanProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [isLoading, setIsLoading] = useState(true);
   const [activeStageFilter, setActiveStageFilter] = useState<string | null>(null);
+
+  // Horizontal Drag-to-Scroll Refs & State (click & drag anywhere on pipeline to scroll horizontally)
+  const boardScrollRef = useRef<HTMLDivElement | null>(null);
+  const chipsScrollRef = useRef<HTMLDivElement | null>(null);
+  const [isDraggingBoard, setIsDraggingBoard] = useState(false);
+  const dragStateRef = useRef({
+    isDown: false,
+    startX: 0,
+    scrollLeft: 0,
+    hasMoved: false,
+    targetEl: null as HTMLDivElement | null,
+  });
+
+  const handleMouseDownScroll = (e: React.MouseEvent<HTMLDivElement>, container: HTMLDivElement | null) => {
+    if (!container || e.button !== 0) return;
+    // Do not hijack clicks on interactive inputs or buttons with explicit actions
+    const tag = (e.target as HTMLElement)?.tagName?.toLowerCase();
+    if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+
+    dragStateRef.current = {
+      isDown: true,
+      startX: e.pageX - container.offsetLeft,
+      scrollLeft: container.scrollLeft,
+      hasMoved: false,
+      targetEl: container,
+    };
+  };
+
+  const handleMouseMoveScroll = (e: React.MouseEvent<HTMLDivElement>) => {
+    const st = dragStateRef.current;
+    if (!st.isDown || !st.targetEl) return;
+    const x = e.pageX - st.targetEl.offsetLeft;
+    const walk = (x - st.startX) * 1.4;
+    if (Math.abs(x - st.startX) > 5) {
+      if (!st.hasMoved) {
+        st.hasMoved = true;
+        setIsDraggingBoard(true);
+      }
+      e.preventDefault();
+      st.targetEl.scrollLeft = st.scrollLeft - walk;
+    }
+  };
+
+  const handleMouseUpOrLeaveScroll = () => {
+    if (dragStateRef.current.isDown) {
+      dragStateRef.current.isDown = false;
+      setIsDraggingBoard(false);
+      setTimeout(() => {
+        dragStateRef.current.hasMoved = false;
+      }, 50);
+    }
+  };
+
+  const handleBoardWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    const container = boardScrollRef.current;
+    if (!container) return;
+    // If horizontal delta exists or if user scrolls vertically outside of a scrollable column list, pan horizontally
+    const target = e.target as HTMLElement;
+    const scrollableCol = target.closest('[data-vertical-scroll="true"]') as HTMLElement | null;
+    const canScrollVertically =
+      scrollableCol && scrollableCol.scrollHeight > scrollableCol.clientHeight;
+    if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
+      return; // native trackpad horizontal scroll works naturally
+    }
+    if (!canScrollVertically && e.deltaY !== 0) {
+      container.scrollLeft += e.deltaY;
+    }
+  };
 
   const stageCounts = useMemo(() => {
     const counts: Record<string, number> = {};
@@ -265,6 +333,7 @@ export const CrmKanban: React.FC<CrmKanbanProps> = ({
 
   // Open lead profile card & clear unread messages to stop glowing
   const handleCardClick = (lead: CrmLead) => {
+    if (dragStateRef.current.hasMoved) return;
     setSelectedLead(lead);
     if (lead.contact_id && unreadMap[lead.contact_id]) {
       setUnreadMap(prev => {
@@ -351,11 +420,26 @@ export const CrmKanban: React.FC<CrmKanbanProps> = ({
         </div>
 
         {/* Stage-wise Distribution Cards / Chips */}
-        <div className="flex-1 flex items-center justify-end gap-1.5 overflow-x-auto no-scrollbar py-0.5 min-w-0">
+        <div
+          ref={chipsScrollRef}
+          onMouseDown={(e) => handleMouseDownScroll(e, chipsScrollRef.current)}
+          onMouseMove={handleMouseMoveScroll}
+          onMouseUp={handleMouseUpOrLeaveScroll}
+          onMouseLeave={handleMouseUpOrLeaveScroll}
+          onWheel={(e) => {
+            if (chipsScrollRef.current && Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+              chipsScrollRef.current.scrollLeft += e.deltaY;
+            }
+          }}
+          className="flex-1 flex items-center justify-start gap-1.5 overflow-x-auto no-scrollbar py-0.5 min-w-0 cursor-grab active:cursor-grabbing select-none"
+        >
           {/* All Leads Chip */}
           <button
             type="button"
-            onClick={() => setActiveStageFilter(null)}
+            onClick={() => {
+              if (dragStateRef.current.hasMoved) return;
+              setActiveStageFilter(null);
+            }}
             className={cn(
               "flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border transition-all shrink-0 cursor-pointer shadow-xs",
               activeStageFilter === null
@@ -377,7 +461,7 @@ export const CrmKanban: React.FC<CrmKanbanProps> = ({
             </span>
           </button>
 
-          {/* 8 Stage Chips */}
+          {/* Dynamic Stage Chips */}
           {stages.map((stage) => {
             const count = stageCounts[stage.id] || 0;
             const stageStyle = getStageColorStyles(stage.slug, stage.color);
@@ -388,6 +472,7 @@ export const CrmKanban: React.FC<CrmKanbanProps> = ({
                 key={stage.id}
                 type="button"
                 onClick={() => {
+                  if (dragStateRef.current.hasMoved) return;
                   const newFilter = isSelected ? null : stage.id;
                   setActiveStageFilter(newFilter);
                   const colElem = document.getElementById(`stage-col-${stage.id}`);
@@ -407,7 +492,7 @@ export const CrmKanban: React.FC<CrmKanbanProps> = ({
                   className="w-2 h-2 rounded-full shrink-0 shadow-2xs"
                   style={{ backgroundColor: stageStyle.dot }}
                 />
-                <span className="truncate max-w-[130px]">{stage.name}</span>
+                <span className="truncate max-w-[140px]">{stage.name}</span>
                 <span className="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-muted text-muted-foreground border border-border tabular-nums">
                   {count}
                 </span>
@@ -417,8 +502,19 @@ export const CrmKanban: React.FC<CrmKanbanProps> = ({
         </div>
       </div>
 
-      {/* Kanban Pipeline Columns across full width */}
-      <div className="flex-1 overflow-x-auto p-6">
+      {/* Kanban Pipeline Columns across full width (Click & Drag or Mouse Wheel anywhere to scroll horizontally) */}
+      <div
+        ref={boardScrollRef}
+        onMouseDown={(e) => handleMouseDownScroll(e, boardScrollRef.current)}
+        onMouseMove={handleMouseMoveScroll}
+        onMouseUp={handleMouseUpOrLeaveScroll}
+        onMouseLeave={handleMouseUpOrLeaveScroll}
+        onWheel={handleBoardWheel}
+        className={cn(
+          "flex-1 overflow-x-auto p-6 select-none",
+          isDraggingBoard ? "cursor-grabbing" : "cursor-grab"
+        )}
+      >
         {isLoading ? (
           <div className="flex items-center justify-center h-full text-slate-400 text-sm">
             Loading CRM pipeline...
@@ -458,7 +554,10 @@ export const CrmKanban: React.FC<CrmKanbanProps> = ({
                   </div>
 
                   {/* Cards Container */}
-                  <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden space-y-3 px-1 pt-1.5 pb-2">
+                  <div
+                    data-vertical-scroll="true"
+                    className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden space-y-3 px-1 pt-1.5 pb-2"
+                  >
                     {stageLeads.map((lead) => {
                       const contact = lead.contact;
                       const unreadCount = contact?.id ? (unreadMap[contact.id] || 0) : 0;

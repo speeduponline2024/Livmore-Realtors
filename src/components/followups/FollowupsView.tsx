@@ -1502,7 +1502,34 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
                 </div>
 
                 {/* Kanban Render */}
-                <div className="overflow-x-auto pb-4">
+                <div
+                  onMouseDown={(e) => {
+                    const target = e.target as HTMLElement;
+                    if (target.closest('button, input, textarea, select, a, [role="button"]')) return;
+                    const container = e.currentTarget;
+                    const startX = e.pageX - container.offsetLeft;
+                    const startScrollLeft = container.scrollLeft;
+                    container.style.cursor = 'grabbing';
+                    const onMove = (ev: MouseEvent) => {
+                      ev.preventDefault();
+                      const x = ev.pageX - container.offsetLeft;
+                      container.scrollLeft = startScrollLeft - (x - startX) * 1.35;
+                    };
+                    const onUp = () => {
+                      container.style.cursor = 'grab';
+                      window.removeEventListener('mousemove', onMove);
+                      window.removeEventListener('mouseup', onUp);
+                    };
+                    window.addEventListener('mousemove', onMove);
+                    window.addEventListener('mouseup', onUp);
+                  }}
+                  onWheel={(e) => {
+                    if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+                      e.currentTarget.scrollLeft += e.deltaY;
+                    }
+                  }}
+                  className="overflow-x-auto pb-4 cursor-grab select-none"
+                >
                   {taskViewMode === 'timeline' ? (
                     <div className="flex space-x-4 min-w-max pb-2">
                       {/* Overdue */}

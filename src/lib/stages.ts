@@ -82,13 +82,13 @@ export function getStageColorStyles(slug?: string, colorHex?: string): StageColo
         dot: '#ef4444',
       };
     default: {
-      const hex = colorHex || '#64748b';
+      const hex = colorHex || '#6366f1';
       return {
         bgLight: `${hex}18`,
-        borderLight: `${hex}35`,
-        textDark: '#1e293b',
+        borderLight: `${hex}40`,
+        textDark: hex,
         columnBg: `${hex}0d`,
-        columnBorder: `${hex}25`,
+        columnBorder: `${hex}28`,
         dot: hex,
       };
     }

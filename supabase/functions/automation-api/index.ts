@@ -251,32 +251,78 @@ Deno.serve(async (req: Request) => {
     });
   }
 
-  // Helper to resolve lead stage by slug, name, or fuzzy match
+  // Helper to resolve lead stage by slug, name, normalized alphanumeric match, or auto-create if valid new stage
   async function resolveStage(stageInput: string): Promise<{ id: string; name: string; slug: string } | null> {
     if (!stageInput || typeof stageInput !== "string") return null;
     const clean = stageInput.trim();
     if (!clean) return null;
-    const slugified = clean.toLowerCase().replace(/\s+/g, "-").replace(/[^a-z0-9-]/g, "");
+    const lower = clean.toLowerCase();
+    if (["null", "undefined", "n/a", "none", "nil", "-", "false", "true", "unknown"].includes(lower)) {
+      return null;
+    }
 
-    const { data: allStages } = await supabase.from("crm_stages").select("id, slug, name");
-    if (!allStages || allStages.length === 0) return null;
+    const slugified = lower.replace(/[\s_]+/g, "-").replace(/[^a-z0-9-]/g, "").replace(/-+/g, "-").replace(/^-|-$/g, "");
+    const normAlpha = lower.replace(/[^a-z0-9]/g, "");
+
+    const { data: allStages } = await supabase
+      .from("crm_stages")
+      .select("id, slug, name, position")
+      .order("position", { ascending: true });
+
+    const stageList = allStages || [];
 
     // 1. Exact slug match
-    let matched = allStages.find((s: any) => s.slug?.toLowerCase() === slugified);
+    let matched = stageList.find((s: any) => s.slug?.toLowerCase() === slugified);
     if (matched) return matched;
 
     // 2. Exact name match (case-insensitive)
-    matched = allStages.find((s: any) => s.name?.toLowerCase() === clean.toLowerCase());
+    matched = stageList.find((s: any) => s.name?.toLowerCase() === lower);
     if (matched) return matched;
 
-    // 3. Substring / contains match
-    matched = allStages.find((s: any) => 
-      s.name?.toLowerCase().includes(clean.toLowerCase()) || 
-      clean.toLowerCase().includes(s.name?.toLowerCase()) ||
-      s.slug?.toLowerCase().includes(slugified) ||
-      slugified.includes(s.slug?.toLowerCase())
-    );
+    // 3. Normalized alphanumeric match (ignores spaces, hyphens, underscores, punctuation)
+    matched = stageList.find((s: any) => s.name?.toLowerCase().replace(/[^a-z0-9]/g, "") === normAlpha);
     if (matched) return matched;
+
+    // 4. Substring / contains match
+    if (normAlpha.length >= 4) {
+      matched = stageList.find((s: any) => {
+        const sNameNorm = (s.name || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+        const sSlugNorm = (s.slug || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+        return (
+          (sNameNorm && (sNameNorm.includes(normAlpha) || normAlpha.includes(sNameNorm))) ||
+          (sSlugNorm && (sSlugNorm.includes(normAlpha) || normAlpha.includes(sSlugNorm)))
+        );
+      });
+      if (matched) return matched;
+    }
+
+    // 5. If stageInput is a valid human-readable stage name not yet in crm_stages, auto-create it so pipeline never drops a stage update
+    if (clean.length >= 2 && clean.length <= 60 && slugified.length >= 2) {
+      const palette = [
+        "#3b82f6", "#06b6d4", "#8b5cf6", "#eab308", "#14b8a6",
+        "#f97316", "#ec4899", "#6366f1", "#10b981", "#f59e0b",
+        "#0ea5e9", "#a855f7", "#22c55e", "#ef4444"
+      ];
+      const nextPos = stageList.length > 0 ? Math.max(...stageList.map((s: any) => Number(s.position) || 0)) + 1 : 0;
+      const color = palette[nextPos % palette.length];
+      // Format nice display title if input was snake_case or kebab-case
+      const displayTitle = clean.includes("_") || clean === clean.toLowerCase()
+        ? clean.replace(/[_-]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase())
+        : clean;
+
+      const { data: createdStage } = await supabase
+        .from("crm_stages")
+        .insert({
+          name: displayTitle,
+          slug: slugified,
+          position: nextPos,
+          color,
+        })
+        .select("id, slug, name")
+        .maybeSingle();
+
+      if (createdStage) return createdStage;
+    }
 
     return null;
   }
@@ -388,7 +434,14 @@ Deno.serve(async (req: Request) => {
       normalizedAction === "get_calls"
     ) {
       action = "get_call_history";
-    } else if (!action && (headerPhone || headerLeadId)) {
+    } else if (
+      normalizedAction === "sync_lead_intelligence" ||
+      normalizedAction === "update_lead_stage" ||
+      normalizedAction === "update_stage" ||
+      normalizedAction === "set_lead_stage" ||
+      normalizedAction === "set_stage" ||
+      (!action && (headerPhone || headerLeadId || body.phone_number || body.phone || body.mobile || body.mobile_number || body.lead_id || body.lead_stage || body.stage))
+    ) {
       action = "update_lead";
     }
 
@@ -2385,8 +2438,16 @@ Deno.serve(async (req: Request) => {
     }
 
     // Action 5: Update CRM Lead Variables & Pipeline Stage (Dynamic Arbitrary Keys)
-    if (action === "update_lead" || action === "update_crm_lead" || action === "update_variables" || action === "sync_lead_variables") {
-      const phone_number = body.phone_number || headerPhone;
+    if (
+      action === "update_lead" ||
+      action === "update_crm_lead" ||
+      action === "update_variables" ||
+      action === "sync_lead_variables" ||
+      action === "sync_lead_intelligence" ||
+      action === "update_lead_stage" ||
+      action === "update_stage"
+    ) {
+      const phone_number = body.phone_number || body.phone || body.mobile || body.mobile_number || body.to || headerPhone;
       const lead_id = body.lead_id || headerLeadId;
       const stage_slug = body.stage_slug || headerStageSlug;
       const stage_id = body.stage_id || headerStageId;
@@ -2395,16 +2456,17 @@ Deno.serve(async (req: Request) => {
 
       if (!targetLeadId && phone_number) {
         const cleanPhone = String(phone_number).replace(/\D/g, "");
+        const last10 = cleanPhone.slice(-10);
         let { data: contact } = await supabase
           .from("contacts")
           .select("id")
-          .eq("phone_number", cleanPhone)
+          .or(`phone_number.eq.${cleanPhone},phone_number.ilike.%${last10}%`)
           .maybeSingle();
 
         if (!contact) {
           const { data: newContact } = await supabase
             .from("contacts")
-            .insert({ phone_number: cleanPhone, name: `Lead ${cleanPhone}` })
+            .insert({ phone_number: cleanPhone, name: body.name || body.full_name || `Lead ${cleanPhone}` })
             .select("id")
             .single();
           contact = newContact;
@@ -2430,7 +2492,7 @@ Deno.serve(async (req: Request) => {
               .insert({
                 contact_id: contact.id,
                 stage_id: defaultStage?.id || null,
-                title: `Lead - ${cleanPhone}`,
+                title: body.name || body.full_name || `Lead - ${cleanPhone}`,
                 priority: "medium",
                 custom_variables: {},
               })
@@ -2485,7 +2547,7 @@ Deno.serve(async (req: Request) => {
       }
 
       // Also grab any top-level properties that aren't system keys
-      const systemKeys = new Set(["action", "phone_number", "lead_id", "stage_slug", "stage_id", "variables", "custom_variables"]);
+      const systemKeys = new Set(["action", "phone_number", "phone", "mobile", "mobile_number", "lead_id", "stage_slug", "stage_id", "variables", "custom_variables"]);
       for (const [key, val] of Object.entries(body)) {
         if (!systemKeys.has(key) && incomingVars[key] === undefined) {
           incomingVars[key] = val;
@@ -2496,14 +2558,31 @@ Deno.serve(async (req: Request) => {
         updated_at: new Date().toISOString(),
       };
 
-      // Handle stage update if provided
+      // Handle stage update if provided from ANY source (top-level or nested in variables/custom_variables)
       if (stage_id && !isEmptyValue(stage_id)) {
         updates.stage_id = stage_id;
       } else {
-        const potentialStage = stage_slug || body.lead_stage || body.stage || body.stage_name;
+        const potentialStage =
+          stage_slug ||
+          body.lead_stage ||
+          body.stage ||
+          body.stage_name ||
+          body.leadStage ||
+          body.pipeline_stage ||
+          body.conversation_stage ||
+          incomingVars.lead_stage ||
+          incomingVars.stage ||
+          incomingVars.stage_name ||
+          incomingVars.leadStage ||
+          incomingVars.pipeline_stage ||
+          incomingVars.conversation_stage;
+
         if (potentialStage && !isEmptyValue(potentialStage)) {
           const matched = await resolveStage(String(potentialStage));
-          if (matched) updates.stage_id = matched.id;
+          if (matched) {
+            updates.stage_id = matched.id;
+            incomingVars.lead_stage = matched.name;
+          }
         }
       }
 
