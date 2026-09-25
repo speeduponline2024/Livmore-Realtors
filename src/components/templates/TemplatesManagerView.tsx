@@ -12,16 +12,20 @@ import {
   Lock, 
   Image, 
   Video,
-  ExternalLink
+  ExternalLink,
+  Sliders
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { 
   getLocalTemplates, 
   syncTemplatesWithMeta, 
   deleteMetaTemplate, 
-  type StoredTemplate 
+  type StoredTemplate,
+  type TemplateMappingRecord,
+  fetchTemplateMappings,
 } from '@/lib/templates';
 import { TemplateBuilderModal } from '@/components/templates/TemplateBuilderModal';
+import { TemplateMappingModal } from '@/components/templates/TemplateMappingModal';
 import { CustomSelect, type SelectOption } from '@/components/ui/CustomSelect';
 import { useToast } from '@/context/ToastContext';
 
@@ -42,6 +46,8 @@ export const TemplatesManagerView: React.FC<TemplatesManagerViewProps> = ({
   onOpenSettings,
 }) => {
   const [templates, setTemplates] = useState<StoredTemplate[]>(() => getLocalTemplates());
+  const [mappings, setMappings] = useState<Record<string, TemplateMappingRecord>>({});
+  const [mappingModalTemplate, setMappingModalTemplate] = useState<StoredTemplate | null>(null);
   const [isSyncing, setIsSyncing] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
@@ -70,10 +76,24 @@ export const TemplatesManagerView: React.FC<TemplatesManagerViewProps> = ({
     }
   };
 
+  const loadMappings = async () => {
+    try {
+      const data = await fetchTemplateMappings();
+      setMappings(data);
+    } catch (e) {
+      console.warn('Failed to load template mappings:', e);
+    }
+  };
+
   useEffect(() => {
     // Attempt background sync on mount
     handleSyncWithMeta();
+    loadMappings();
   }, []);
+
+  const handleMappingSaved = (saved: TemplateMappingRecord) => {
+    setMappings(prev => ({ ...prev, [saved.template_name]: saved }));
+  };
 
   const handleDelete = async (templateName: string) => {
     setDeletingTemplateName(templateName);
@@ -453,7 +473,20 @@ export const TemplatesManagerView: React.FC<TemplatesManagerViewProps> = ({
 
                   {/* Variables & Buttons summary */}
                   <div className="flex items-center justify-between text-[11px] text-muted-foreground font-mono pt-1">
-                    <span>{template.variables.length} variable{template.variables.length !== 1 ? 's' : ''}</span>
+                    <span className="flex items-center gap-1.5">
+                      <span>{template.variables.length} variable{template.variables.length !== 1 ? 's' : ''}</span>
+                      {template.variables.length > 0 && (
+                        mappings[template.name] && Object.keys(mappings[template.name]?.variable_mappings || {}).length > 0 ? (
+                          <span className="px-1.5 py-0.2 rounded bg-emerald-500/10 text-emerald-500 text-[10px] font-bold">
+                            Mapped
+                          </span>
+                        ) : (
+                          <span className="px-1.5 py-0.2 rounded bg-amber-500/10 text-amber-500 text-[10px] font-bold">
+                            Needs Mapping
+                          </span>
+                        )
+                      )}
+                    </span>
                     <span>{template.buttons.length} button{template.buttons.length !== 1 ? 's' : ''}</span>
                   </div>
                 </div>
@@ -462,11 +495,21 @@ export const TemplatesManagerView: React.FC<TemplatesManagerViewProps> = ({
                 <div className="px-4 py-3 border-t border-border bg-muted/20 flex items-center justify-between gap-2">
                   <button
                     type="button"
+                    onClick={() => setMappingModalTemplate(template)}
+                    className="flex-1 py-1.5 px-3 rounded-xl border border-border bg-card hover:bg-muted text-foreground font-semibold text-xs transition-colors flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs"
+                    title="Configure dynamic variable tokens & locked media header"
+                  >
+                    <Sliders className="w-3.5 h-3.5 text-primary" />
+                    <span>Map Variables</span>
+                  </button>
+
+                  <button
+                    type="button"
                     onClick={() => onTestSendTemplate?.(template.name)}
                     className="flex-1 py-1.5 px-3 rounded-xl bg-primary text-primary-foreground font-bold text-xs hover:brightness-110 transition-all flex items-center justify-center gap-1.5 shadow-xs cursor-pointer"
                   >
                     <Send className="w-3.5 h-3.5" />
-                    <span>Send Template</span>
+                    <span>Send</span>
                   </button>
 
                   <button
@@ -484,6 +527,17 @@ export const TemplatesManagerView: React.FC<TemplatesManagerViewProps> = ({
           })
         )}
       </section>
+
+      {/* Template Variable Mapping Modal */}
+      {mappingModalTemplate && (
+        <TemplateMappingModal
+          isOpen={Boolean(mappingModalTemplate)}
+          onClose={() => setMappingModalTemplate(null)}
+          template={mappingModalTemplate}
+          initialMapping={mappings[mappingModalTemplate.name] || null}
+          onSaved={handleMappingSaved}
+        />
+      )}
 
       {/* Template Builder Modal */}
       {isBuilderOpen && (

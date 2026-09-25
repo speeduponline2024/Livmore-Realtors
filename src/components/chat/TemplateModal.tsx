@@ -17,11 +17,19 @@ import {
   Clock
 } from 'lucide-react';
 import { formatPhoneNumber, cn } from '@/lib/utils';
+import { supabase } from '@/lib/supabase';
 import { CustomSelect } from '@/components/ui/CustomSelect';
 import { MediaPickerModal } from '@/components/media/MediaPickerModal';
-import { getLocalTemplates, syncTemplatesWithMeta, type StoredTemplate } from '@/lib/templates';
+import { 
+  getLocalTemplates, 
+  syncTemplatesWithMeta, 
+  fetchTemplateMappings,
+  getLocalTemplateMappings,
+  type StoredTemplate,
+  type TemplateMappingRecord 
+} from '@/lib/templates';
 import type { MediaItem } from '@/components/media/MediaLibraryView';
-import type { Contact } from '@/types/database';
+import type { Contact, CrmLead } from '@/types/database';
 
 interface TemplateModalProps {
   contact: Contact | null;
@@ -48,6 +56,9 @@ export const TemplateModal: React.FC<TemplateModalProps> = ({
   const [customFilename, setCustomFilename] = useState<string | null>(null);
   const [isMediaPickerOpen, setIsMediaPickerOpen] = useState(false);
 
+  const [mappings, setMappings] = useState<Record<string, TemplateMappingRecord>>(() => getLocalTemplateMappings());
+  const [lead, setLead] = useState<CrmLead | null>(null);
+
   // Sync templates with Meta
   const handleSyncMeta = async () => {
     setIsSyncing(true);
@@ -62,19 +73,103 @@ export const TemplateModal: React.FC<TemplateModalProps> = ({
     }
   };
 
+  const initParamsForTemplate = (
+    tpl: StoredTemplate, 
+    loadedMappings?: Record<string, TemplateMappingRecord>, 
+    loadedLead?: CrmLead | null
+  ) => {
+    const curMappings = loadedMappings || mappings;
+    const curLead = loadedLead !== undefined ? loadedLead : lead;
+    const tplMapping = curMappings[tpl.name];
+
+    const fullName = contact?.name || curLead?.title || 'Customer';
+    const nameParts = fullName.trim().split(/\s+/);
+    const firstName = nameParts[0] || 'Customer';
+    const lastName = nameParts.length > 1 ? nameParts.slice(1).join(' ') : '';
+
+    const initial: Record<string, string> = {};
+    const varMatches = tpl.body_text.match(/\{\{(\d+)\}\}/g) || [];
+    const varIds = Array.from(new Set([
+      ...tpl.variables.map(v => v.id),
+      ...varMatches.map(m => m.replace(/\D/g, ''))
+    ])).filter(Boolean);
+
+    varIds.forEach(id => {
+      const mappedField = tplMapping?.variable_mappings?.[id];
+      const fallback = tplMapping?.fallback_values?.[id] || '';
+
+      if (mappedField?.startsWith('static:')) {
+        initial[id] = mappedField.slice(7);
+      } else if (mappedField === 'first_name') {
+        initial[id] = firstName;
+      } else if (mappedField === 'full_name') {
+        initial[id] = fullName;
+      } else if (mappedField === 'last_name') {
+        initial[id] = lastName;
+      } else if (mappedField === 'phone_number') {
+        initial[id] = contact?.phone_number || '';
+      } else if (mappedField === 'budget') {
+        initial[id] = curLead?.budget || (curLead?.custom_variables?.budget as string) || fallback;
+      } else if (mappedField === 'configuration') {
+        initial[id] = curLead?.configuration || (curLead?.custom_variables?.configuration as string) || fallback;
+      } else if (mappedField && curLead?.custom_variables?.[mappedField]) {
+        initial[id] = String(curLead.custom_variables[mappedField]);
+      } else if (id === '1') {
+        // Smart default for slot 1: First Name
+        initial[id] = firstName;
+      } else {
+        initial[id] = fallback;
+      }
+    });
+
+    setParamValues(initial);
+
+    // Apply locked header media if mapped
+    if (tplMapping?.header_media_url) {
+      setCustomMediaUrl(tplMapping.header_media_url);
+      setCustomFilename(tplMapping.header_filename || 'Brochure.pdf');
+    } else {
+      setCustomMediaUrl(null);
+      setCustomFilename(null);
+    }
+  };
+
   // Reset and initialize parameters whenever modal opens or contact changes
   useEffect(() => {
-    if (isOpen) {
+    if (isOpen && contact) {
       const allTemplates = getLocalTemplates();
       setTemplates(allTemplates);
 
       const approvedTemplates = allTemplates.filter(t => t.status === 'APPROVED');
       const defaultTpl = approvedTemplates.length > 0 ? approvedTemplates[0] : allTemplates[0];
 
-      if (defaultTpl) {
-        setSelectedTemplateName(defaultTpl.name);
-        initParamsForTemplate(defaultTpl);
-      }
+      // Fetch lead details and template mappings
+      const loadContext = async () => {
+        let fetchedLead: CrmLead | null = null;
+        let fetchedMappings: Record<string, TemplateMappingRecord> = mappings;
+
+        try {
+          const [leadRes, mappingsRes] = await Promise.all([
+            supabase.from('crm_leads').select('*, stage:crm_stages(*)').eq('contact_id', contact.id).maybeSingle(),
+            fetchTemplateMappings(),
+          ]);
+
+          if (leadRes.data) fetchedLead = leadRes.data as unknown as CrmLead;
+          if (mappingsRes) fetchedMappings = mappingsRes;
+
+          setLead(fetchedLead);
+          setMappings(fetchedMappings);
+        } catch (e) {
+          console.warn('Error loading template context:', e);
+        }
+
+        if (defaultTpl) {
+          setSelectedTemplateName(defaultTpl.name);
+          initParamsForTemplate(defaultTpl, fetchedMappings, fetchedLead);
+        }
+      };
+
+      loadContext();
       setCustomMediaUrl(null);
       setCustomFilename(null);
       setErrorMessage(null);
@@ -85,34 +180,6 @@ export const TemplateModal: React.FC<TemplateModalProps> = ({
   const currentTemplate = useMemo(() => {
     return templates.find(t => t.name === selectedTemplateName) || templates[0] || null;
   }, [templates, selectedTemplateName]);
-
-  const initParamsForTemplate = (tpl: StoredTemplate) => {
-    const initial: Record<string, string> = {};
-    tpl.variables.forEach(v => {
-      if (v.id === '1') {
-        initial['1'] = contact?.name || v.example || 'Customer';
-      } else {
-        initial[v.id] = v.example || '';
-      }
-    });
-
-    // Fallback: If no explicit variables array, regex parse {{1}}, {{2}}
-    if (tpl.variables.length === 0) {
-      const matches = tpl.body_text.match(/\{\{(\d+)\}\}/g) || [];
-      matches.forEach(m => {
-        const num = m.replace(/\D/g, '');
-        if (num === '1') {
-          initial['1'] = contact?.name || 'Customer';
-        } else {
-          initial[num] = '';
-        }
-      });
-    }
-
-    setParamValues(initial);
-    setCustomMediaUrl(null);
-    setCustomFilename(null);
-  };
 
   const handleSelectTemplate = (name: string) => {
     setSelectedTemplateName(name);
@@ -154,7 +221,11 @@ export const TemplateModal: React.FC<TemplateModalProps> = ({
     try {
       const res = await fetch(`${import.meta.env.VITE_SUPABASE_URL || 'https://doucnsvarxdttarrxafg.supabase.co'}/functions/v1/automation-api`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${import.meta.env.VITE_SUPABASE_ANON_KEY}`,
+          'x-api-key': 'liv_sec_53227e83b0416803263b1e1f645c302b',
+        },
         body: JSON.stringify({
           action: 'send_template',
           phone_number: contact.phone_number,

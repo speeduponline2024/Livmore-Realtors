@@ -806,7 +806,7 @@ Deno.serve(async (req: Request) => {
       const phone_number = body.phone_number || headerPhone;
       const { 
         template_name, 
-        language_code = "en_US", 
+        language_code, 
         components = [] 
       } = body;
 
@@ -828,10 +828,17 @@ Deno.serve(async (req: Request) => {
         });
       }
 
+      // Look up template mapping from template_mappings table
+      const { data: tplMapping } = await supabase
+        .from("template_mappings")
+        .select("*")
+        .eq("template_name", template_name)
+        .maybeSingle();
+
       // Resolve header media and parameters dynamically
-      const finalHeaderType = (body.header_type || "NONE").toUpperCase();
-      const finalMediaUrl = body.header_media_url || body.media_url || null;
-      const finalFilename = body.header_filename || body.filename || "Document.pdf";
+      const finalHeaderType = (body.header_type || tplMapping?.header_type || "NONE").toUpperCase();
+      const finalMediaUrl = body.header_media_url || body.media_url || tplMapping?.header_media_url || null;
+      const finalFilename = body.header_filename || body.filename || tplMapping?.header_filename || "Document.pdf";
 
       // 2. Resolve body variables & components
       let resolvedComponents: Array<Record<string, unknown>> = Array.isArray(components) && components.length > 0 ? [...components] : [];
@@ -878,7 +885,69 @@ Deno.serve(async (req: Request) => {
         }
 
         // B. Body Component with dynamic variable tokens
-        const rawVars = body.variables || body.params || body.parameters || lockedConfig.default_variables || {};
+        let rawVars = body.variables || body.params || body.parameters || null;
+
+        // If caller didn't pass explicit variables, auto-resolve from lead & template_mappings
+        if (!rawVars || (typeof rawVars === "object" && Object.keys(rawVars).length === 0)) {
+          const last10 = cleanPhone.slice(-10);
+          const { data: contactData } = await supabase
+            .from("contacts")
+            .select("id, name, phone_number")
+            .or(`phone_number.eq.${cleanPhone},phone_number.ilike.%${last10}%`)
+            .maybeSingle();
+
+          let leadData: any = null;
+          if (contactData) {
+            const { data: lData } = await supabase
+              .from("crm_leads")
+              .select("*")
+              .eq("contact_id", contactData.id)
+              .maybeSingle();
+            leadData = lData;
+          }
+
+          const rawName = contactData?.name || leadData?.title || "";
+          const nameParts = rawName.trim().split(/\s+/);
+          const firstName = nameParts[0] || "Customer";
+          const lastName = nameParts.length > 1 ? nameParts.slice(1).join(" ") : "";
+          const fullName = rawName || "Customer";
+
+          const autoResolved: Record<string, string> = {};
+          if (tplMapping?.variable_mappings && Object.keys(tplMapping.variable_mappings).length > 0) {
+            const mappingObj = tplMapping.variable_mappings;
+            const fallbackObj = tplMapping.fallback_values || {};
+            const keys = Object.keys(mappingObj).sort((a: string, b: string) => parseInt(a) - parseInt(b));
+
+            for (const k of keys) {
+              const mappedField = mappingObj[k];
+              const fb = fallbackObj[k] || (k === "1" ? firstName : "");
+
+              if (mappedField?.startsWith("static:")) {
+                autoResolved[k] = mappedField.slice(7);
+              } else if (mappedField === "first_name") {
+                autoResolved[k] = firstName;
+              } else if (mappedField === "full_name") {
+                autoResolved[k] = fullName;
+              } else if (mappedField === "last_name") {
+                autoResolved[k] = lastName;
+              } else if (mappedField === "phone_number") {
+                autoResolved[k] = cleanPhone;
+              } else if (mappedField === "budget") {
+                autoResolved[k] = leadData?.budget || leadData?.custom_variables?.budget || fb;
+              } else if (mappedField === "configuration") {
+                autoResolved[k] = leadData?.configuration || leadData?.custom_variables?.configuration || fb;
+              } else if (mappedField && leadData?.custom_variables?.[mappedField]) {
+                autoResolved[k] = String(leadData.custom_variables[mappedField]);
+              } else {
+                autoResolved[k] = fb;
+              }
+            }
+          } else {
+            autoResolved["1"] = firstName;
+          }
+          rawVars = autoResolved;
+        }
+
         const paramList: Array<{ type: string; text: string }> = [];
 
         if (Array.isArray(rawVars)) {
@@ -926,36 +995,56 @@ Deno.serve(async (req: Request) => {
         }
       }
 
-      const payload: Record<string, unknown> = {
-        messaging_product: "whatsapp",
-        recipient_type: "individual",
-        to: cleanPhone,
-        type: "template",
-        template: {
-          name: template_name,
-          language: { code: language_code },
-        },
-      };
+      const preferredLang = language_code || body.language || tplMapping?.language || "en";
+      const candidateLangs = [preferredLang, "en", "en_IN", "en_US"];
+      const uniqueLangs = Array.from(new Set(candidateLangs));
 
-      if (resolvedComponents.length > 0) {
-        (payload.template as Record<string, unknown>).components = resolvedComponents;
+      let metaRes: any = null;
+      let metaData: any = null;
+      let matchedLang = preferredLang;
+
+      for (const lang of uniqueLangs) {
+        const payload: Record<string, unknown> = {
+          messaging_product: "whatsapp",
+          recipient_type: "individual",
+          to: cleanPhone,
+          type: "template",
+          template: {
+            name: template_name,
+            language: { code: lang },
+          },
+        };
+
+        if (resolvedComponents.length > 0) {
+          (payload.template as Record<string, unknown>).components = resolvedComponents;
+        }
+
+        metaRes = await fetch(`https://graph.facebook.com/v21.0/${phoneNumberId}/messages`, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(payload),
+        });
+
+        metaData = await metaRes.json();
+
+        if (metaRes.ok) {
+          matchedLang = lang;
+          break;
+        }
+
+        // If error is not a translation mismatch, don't keep trying languages
+        if (!metaData.error?.message?.includes("translation")) {
+          break;
+        }
       }
 
-      const metaRes = await fetch(`https://graph.facebook.com/v21.0/${phoneNumberId}/messages`, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify(payload),
-      });
-
-      const metaData = await metaRes.json();
-
-      if (!metaRes.ok) {
+      if (!metaRes || !metaRes.ok) {
         return new Response(JSON.stringify({ 
           success: false, 
-          error: metaData.error?.message || "Template send error",
+          error: metaData?.error?.message || "Template send error",
           meta_details: metaData 
         }), {
           status: 400,
@@ -1006,7 +1095,7 @@ Deno.serve(async (req: Request) => {
         template_name: template_name,
         template_data: { 
           template_name,
-          language_code,
+          language_code: matchedLang,
           components: resolvedComponents,
           header_media_url: finalMediaUrl,
           header_filename: finalFilename,
@@ -1019,6 +1108,7 @@ Deno.serve(async (req: Request) => {
         success: true, 
         meta: metaData, 
         template_name, 
+        matched_language: matchedLang,
         locked_media_attached: Boolean(finalMediaUrl),
         resolved_components: resolvedComponents 
       }), {
@@ -1390,27 +1480,148 @@ Deno.serve(async (req: Request) => {
 
         if (phoneNumberId && accessToken && contact?.phone_number) {
           try {
-            const tPayload = {
-              messaging_product: "whatsapp",
-              recipient_type: "individual",
-              to: String(contact.phone_number).replace(/\D/g, ""),
-              type: "template",
-              template: {
-                name: template_name,
-                language: { code: body.language_code || "en" },
-              },
-            };
+            // 1. Fetch template mapping from database
+            const { data: tplMapping } = await supabase
+              .from("template_mappings")
+              .select("*")
+              .eq("template_name", template_name)
+              .maybeSingle();
 
-            const metaRes = await fetch(`https://graph.facebook.com/v21.0/${phoneNumberId}/messages`, {
-              method: "POST",
-              headers: {
-                Authorization: `Bearer ${accessToken}`,
-                "Content-Type": "application/json",
-              },
-              body: JSON.stringify(tPayload),
-            });
-            const metaData = await metaRes.json();
+            // 2. Resolve Lead name details
+            const rawName = contact?.name || lead?.title || "";
+            const nameParts = rawName.trim().split(/\s+/);
+            const firstName = nameParts[0] || "Customer";
+            const lastName = nameParts.length > 1 ? nameParts.slice(1).join(" ") : "";
+            const fullName = rawName || "Customer";
+
+            // 3. Resolve Header Components (Image, Video, Document)
+            const finalHeaderType = (body.header_type || tplMapping?.header_type || "NONE").toUpperCase();
+            const finalMediaUrl = body.header_media_url || body.media_url || tplMapping?.header_media_url || null;
+            const finalFilename = body.header_filename || body.filename || tplMapping?.header_filename || "Document.pdf";
+
+            const components: Array<Record<string, unknown>> = [];
+
+            if (finalMediaUrl && (finalHeaderType === "IMAGE" || finalHeaderType === "DOCUMENT" || finalHeaderType === "VIDEO")) {
+              if (finalHeaderType === "IMAGE") {
+                components.push({ type: "header", parameters: [{ type: "image", image: { link: finalMediaUrl } }] });
+              } else if (finalHeaderType === "DOCUMENT") {
+                components.push({ type: "header", parameters: [{ type: "document", document: { link: finalMediaUrl, filename: finalFilename } }] });
+              } else if (finalHeaderType === "VIDEO") {
+                components.push({ type: "header", parameters: [{ type: "video", video: { link: finalMediaUrl } }] });
+              }
+            }
+
+            // 4. Resolve Body Parameters
+            let rawVars = body.variables || body.params || body.parameters || null;
+
+            if (!rawVars || (typeof rawVars === "object" && Object.keys(rawVars).length === 0)) {
+              const autoResolved: Record<string, string> = {};
+              if (tplMapping?.variable_mappings && Object.keys(tplMapping.variable_mappings).length > 0) {
+                const mappingObj = tplMapping.variable_mappings;
+                const fallbackObj = tplMapping.fallback_values || {};
+                const keys = Object.keys(mappingObj).sort((a: string, b: string) => parseInt(a) - parseInt(b));
+
+                for (const k of keys) {
+                  const mappedField = mappingObj[k];
+                  const fb = fallbackObj[k] || (k === "1" ? firstName : "");
+
+                  if (mappedField?.startsWith("static:")) {
+                    autoResolved[k] = mappedField.slice(7);
+                  } else if (mappedField === "first_name") {
+                    autoResolved[k] = firstName;
+                  } else if (mappedField === "full_name") {
+                    autoResolved[k] = fullName;
+                  } else if (mappedField === "last_name") {
+                    autoResolved[k] = lastName;
+                  } else if (mappedField === "phone_number") {
+                    autoResolved[k] = String(contact.phone_number);
+                  } else if (mappedField === "budget") {
+                    autoResolved[k] = lead?.budget || lead?.custom_variables?.budget || fb;
+                  } else if (mappedField === "configuration") {
+                    autoResolved[k] = lead?.configuration || lead?.custom_variables?.configuration || fb;
+                  } else if (mappedField && lead?.custom_variables?.[mappedField]) {
+                    autoResolved[k] = String(lead.custom_variables[mappedField]);
+                  } else {
+                    autoResolved[k] = fb;
+                  }
+                }
+              } else {
+                autoResolved["1"] = firstName;
+              }
+              rawVars = autoResolved;
+            }
+
+            const paramList: Array<{ type: string; text: string }> = [];
+
+            if (Array.isArray(rawVars)) {
+              rawVars.forEach((val) => {
+                paramList.push({ type: "text", text: String(val ?? "") });
+              });
+            } else if (typeof rawVars === "object" && rawVars !== null) {
+              const keys = Object.keys(rawVars).sort((a: string, b: string) => parseInt(a) - parseInt(b));
+              keys.forEach((k) => {
+                paramList.push({ type: "text", text: String(rawVars[k] ?? "") });
+              });
+            }
+
+            if (paramList.length > 0) {
+              components.push({
+                type: "body",
+                parameters: paramList,
+              });
+            }
+
+            const preferredLang = body.language_code || tplMapping?.language || "en";
+            const candidateLangs = [preferredLang, "en", "en_IN", "en_US"];
+            const uniqueLangs = Array.from(new Set(candidateLangs));
+
+            let metaRes: any = null;
+            let metaData: any = null;
+
+            for (const lang of uniqueLangs) {
+              const tPayload: Record<string, any> = {
+                messaging_product: "whatsapp",
+                recipient_type: "individual",
+                to: String(contact.phone_number).replace(/\D/g, ""),
+                type: "template",
+                template: {
+                  name: template_name,
+                  language: { code: lang },
+                },
+              };
+
+              if (components.length > 0) {
+                tPayload.template.components = components;
+              }
+
+              metaRes = await fetch(`https://graph.facebook.com/v21.0/${phoneNumberId}/messages`, {
+                method: "POST",
+                headers: {
+                  Authorization: `Bearer ${accessToken}`,
+                  "Content-Type": "application/json",
+                },
+                body: JSON.stringify(tPayload),
+              });
+              metaData = await metaRes.json();
+
+              if (metaRes.ok) {
+                executionResult.matched_language = lang;
+                break;
+              }
+
+              // If error is not a translation mismatch, don't keep trying languages
+              if (!metaData.error?.message?.includes("translation")) {
+                break;
+              }
+            }
+
             executionResult.meta_response = metaData;
+            executionResult.components = components;
+
+            if (!metaRes?.ok) {
+              console.error("Meta Template Send Error:", metaData);
+              executionResult.meta_error = metaData?.error?.message || "Failed to dispatch template via Meta Cloud API";
+            }
 
             // Update contact last_message_at -> Resets the rolling 24-hr inactivity clock!
             await supabase

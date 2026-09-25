@@ -412,3 +412,113 @@ export async function deleteMetaTemplate(templateName: string): Promise<boolean>
   saveLocalTemplates(updated);
   return true;
 }
+
+// =============================================================================
+// TEMPLATE VARIABLE MAPPINGS & LOCKED MEDIA CONFIG
+// =============================================================================
+
+export interface TemplateMappingRecord {
+  id?: string;
+  template_name: string;
+  header_type: 'NONE' | 'TEXT' | 'IMAGE' | 'VIDEO' | 'DOCUMENT';
+  header_media_url?: string | null;
+  header_filename?: string | null;
+  variable_mappings: Record<string, string>; // e.g. { "1": "first_name", "2": "budget" }
+  fallback_values?: Record<string, string>;  // e.g. { "1": "Customer", "2": "Market Best" }
+  created_at?: string;
+  updated_at?: string;
+}
+
+const MAPPINGS_STORAGE_KEY = 'livmore_template_variable_mappings_v1';
+
+export function getLocalTemplateMappings(): Record<string, TemplateMappingRecord> {
+  try {
+    const raw = localStorage.getItem(MAPPINGS_STORAGE_KEY);
+    if (!raw) return {};
+    return JSON.parse(raw) || {};
+  } catch {
+    return {};
+  }
+}
+
+export function saveLocalTemplateMappings(mappings: Record<string, TemplateMappingRecord>): void {
+  try {
+    localStorage.setItem(MAPPINGS_STORAGE_KEY, JSON.stringify(mappings));
+  } catch {}
+}
+
+export async function fetchTemplateMappings(): Promise<Record<string, TemplateMappingRecord>> {
+  const local = getLocalTemplateMappings();
+  try {
+    const { data, error } = await supabase
+      .from('template_mappings')
+      .select('*');
+
+    if (!error && Array.isArray(data)) {
+      const map: Record<string, TemplateMappingRecord> = { ...local };
+      data.forEach((row: any) => {
+        map[row.template_name] = {
+          id: row.id,
+          template_name: row.template_name,
+          header_type: row.header_type || 'NONE',
+          header_media_url: row.header_media_url || null,
+          header_filename: row.header_filename || null,
+          variable_mappings: row.variable_mappings || {},
+          fallback_values: row.fallback_values || {},
+          created_at: row.created_at,
+          updated_at: row.updated_at,
+        };
+      });
+      saveLocalTemplateMappings(map);
+      return map;
+    }
+  } catch (err) {
+    console.warn('Could not fetch template_mappings from Supabase, using local fallback:', err);
+  }
+  return local;
+}
+
+export async function saveTemplateMapping(mapping: TemplateMappingRecord): Promise<TemplateMappingRecord> {
+  const local = getLocalTemplateMappings();
+  const updatedLocal = {
+    ...local,
+    [mapping.template_name]: {
+      ...mapping,
+      updated_at: new Date().toISOString(),
+    },
+  };
+  saveLocalTemplateMappings(updatedLocal);
+
+  try {
+    const payload = {
+      template_name: mapping.template_name,
+      header_type: mapping.header_type || 'NONE',
+      header_media_url: mapping.header_media_url || null,
+      header_filename: mapping.header_filename || null,
+      variable_mappings: mapping.variable_mappings || {},
+      updated_at: new Date().toISOString(),
+    };
+
+    const { data, error } = await supabase
+      .from('template_mappings')
+      .upsert(payload, { onConflict: 'template_name' })
+      .select()
+      .single();
+
+    if (!error && data) {
+      const resRecord: TemplateMappingRecord = {
+        ...mapping,
+        id: data.id,
+        updated_at: data.updated_at,
+      };
+      updatedLocal[mapping.template_name] = resRecord;
+      saveLocalTemplateMappings(updatedLocal);
+      return resRecord;
+    }
+  } catch (err) {
+    console.error('Failed to upsert template_mappings to Supabase:', err);
+  }
+
+  return updatedLocal[mapping.template_name];
+}
+
