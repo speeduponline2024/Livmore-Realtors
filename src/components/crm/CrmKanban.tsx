@@ -93,15 +93,31 @@ export const CrmKanban: React.FC<CrmKanbanProps> = ({
   const handleBoardWheel = (e: React.WheelEvent<HTMLDivElement>) => {
     const container = boardScrollRef.current;
     if (!container) return;
-    // If horizontal delta exists or if user scrolls vertically outside of a scrollable column list, pan horizontally
-    const target = e.target as HTMLElement;
-    const scrollableCol = target.closest('[data-vertical-scroll="true"]') as HTMLElement | null;
-    const canScrollVertically =
-      scrollableCol && scrollableCol.scrollHeight > scrollableCol.clientHeight;
+    
+    // If user is holding Shift or has horizontal scroll wheel, pan horizontally
+    if (e.shiftKey) {
+      if (e.deltaY !== 0) {
+        container.scrollLeft += e.deltaY;
+        e.preventDefault();
+      }
+      return;
+    }
+
     if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
       return; // native trackpad horizontal scroll works naturally
     }
-    if (!canScrollVertically && e.deltaY !== 0) {
+
+    // Check if mouse is hovering over any stage column
+    const target = e.target as HTMLElement;
+    const isOverColumn = Boolean(target.closest('[data-stage-col="true"]') || target.closest('[data-vertical-scroll="true"]'));
+
+    // If mouse is over a column, DO NOT hijack vertical scroll - allow column leads to scroll vertically!
+    if (isOverColumn) {
+      return;
+    }
+
+    // Only if mouse is over empty board background/gaps, scroll horizontally with mouse wheel
+    if (e.deltaY !== 0) {
       container.scrollLeft += e.deltaY;
     }
   };
@@ -531,6 +547,7 @@ export const CrmKanban: React.FC<CrmKanbanProps> = ({
                 <div
                   key={stage.id}
                   id={`stage-col-${stage.id}`}
+                  data-stage-col="true"
                   className={cn(
                     "w-80 flex flex-col glass-panel rounded-2xl p-3 transition-all shrink-0",
                     isHighlighted && "ring-2 ring-primary",
@@ -563,6 +580,7 @@ export const CrmKanban: React.FC<CrmKanbanProps> = ({
                   {/* Cards Container */}
                   <div
                     data-vertical-scroll="true"
+                    onWheel={(e) => e.stopPropagation()}
                     className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden space-y-3 px-1 pt-1.5 pb-2"
                   >
                     {stageLeads.map((lead) => {

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { 
   FolderArchive, 
   Upload, 
@@ -11,7 +11,9 @@ import {
   Search, 
   RefreshCw, 
   Download, 
-  Plus
+  Plus,
+  ChevronLeft,
+  ChevronRight
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useToast } from '@/context/ToastContext';
@@ -183,12 +185,27 @@ export const MediaLibraryView: React.FC = () => {
     return 'document';
   };
 
-  const filteredMedia = mediaList.filter(item => {
-    const matchesSearch = item.name.toLowerCase().includes(searchQuery.toLowerCase());
-    if (!matchesSearch) return false;
-    if (filterType === 'all') return true;
-    return getItemCategory(item) === filterType;
-  });
+  const filteredMedia = useMemo(() => {
+    return mediaList.filter(item => {
+      const matchesSearch = item.name.toLowerCase().includes(searchQuery.toLowerCase());
+      if (!matchesSearch) return false;
+      if (filterType === 'all') return true;
+      return getItemCategory(item) === filterType;
+    });
+  }, [mediaList, searchQuery, filterType]);
+
+  const [mediaCurrentPage, setMediaCurrentPage] = useState(1);
+  const MEDIA_PER_PAGE = 12;
+
+  useEffect(() => {
+    setMediaCurrentPage(1);
+  }, [searchQuery, filterType]);
+
+  const totalMediaPages = Math.max(1, Math.ceil(filteredMedia.length / MEDIA_PER_PAGE));
+  const paginatedMedia = useMemo(() => {
+    const start = (mediaCurrentPage - 1) * MEDIA_PER_PAGE;
+    return filteredMedia.slice(start, start + MEDIA_PER_PAGE);
+  }, [filteredMedia, mediaCurrentPage]);
 
   const totalBytes = mediaList.reduce((acc, m) => acc + (m.size || 0), 0);
   const imagesCount = mediaList.filter(m => getItemCategory(m) === 'image').length;
@@ -335,112 +352,180 @@ export const MediaLibraryView: React.FC = () => {
             </button>
           </div>
         ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4">
-            {filteredMedia.map((item) => {
-              const category = getItemCategory(item);
+          <div className="space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4">
+              {paginatedMedia.map((item) => {
+                const category = getItemCategory(item);
 
-              return (
-                <div
-                  key={item.id}
-                  className="glass-panel border border-border bg-card/70 rounded-2xl overflow-hidden shadow-sm hover:border-primary/50 hover:-translate-y-0.5 transition-all flex flex-col group"
-                >
-                  {/* Preview Box */}
-                  <div className="h-36 bg-muted/40 relative overflow-hidden flex items-center justify-center border-b border-border">
-                    {category === 'image' ? (
-                      <img
-                        src={item.url}
-                        alt={item.name}
-                        loading="lazy"
-                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                      />
-                    ) : category === 'video' ? (
-                      <div className="relative w-full h-full flex items-center justify-center bg-black/60 text-white">
-                        <video src={item.url} className="w-full h-full object-cover opacity-75" />
-                        <div className="absolute inset-0 flex items-center justify-center bg-black/30">
-                          <Video className="w-8 h-8 text-white drop-shadow-md" />
+                return (
+                  <div
+                    key={item.id}
+                    className="glass-panel border border-border bg-card/70 rounded-2xl overflow-hidden shadow-sm hover:border-primary/50 hover:-translate-y-0.5 transition-all flex flex-col group"
+                  >
+                    {/* Preview Box */}
+                    <div className="h-36 bg-muted/40 relative overflow-hidden flex items-center justify-center border-b border-border">
+                      {category === 'image' ? (
+                        <img
+                          src={item.url}
+                          alt={item.name}
+                          loading="lazy"
+                          className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                        />
+                      ) : category === 'video' ? (
+                        <div className="relative w-full h-full flex items-center justify-center bg-black/60 text-white">
+                          <video src={item.url} className="w-full h-full object-cover opacity-75" />
+                          <div className="absolute inset-0 flex items-center justify-center bg-black/30">
+                            <Video className="w-8 h-8 text-white drop-shadow-md" />
+                          </div>
+                        </div>
+                      ) : category === 'audio' ? (
+                        <div className="flex flex-col items-center justify-center text-primary space-y-1">
+                          <Music className="w-10 h-10" />
+                          <span className="text-[10px] font-mono uppercase tracking-wider text-muted-foreground">Audio Clip</span>
+                        </div>
+                      ) : (
+                        <div className="flex flex-col items-center justify-center text-rose-500 space-y-1.5 p-3 text-center">
+                          <FileText className="w-10 h-10" />
+                          <span className="text-[10px] font-mono uppercase tracking-wider px-2 py-0.5 rounded-md bg-rose-500/10 border border-rose-500/20 text-rose-400">
+                            {item.name.split('.').pop()?.toUpperCase() || 'DOCUMENT'}
+                          </span>
+                        </div>
+                      )}
+
+                      {/* Category Pill */}
+                      <span className="absolute top-2 left-2 text-[9px] font-mono uppercase tracking-wider px-2 py-0.5 rounded-md bg-background/85 backdrop-blur-md text-foreground border border-border/80 shadow-xs font-semibold">
+                        {category}
+                      </span>
+                    </div>
+
+                    {/* Card Info */}
+                    <div className="p-3.5 flex-1 flex flex-col justify-between">
+                      <div>
+                        <h4
+                          className="text-xs font-bold text-foreground line-clamp-1 group-hover:text-primary transition-colors"
+                          title={item.name}
+                        >
+                          {item.name}
+                        </h4>
+                        <div className="flex items-center justify-between text-[11px] text-muted-foreground font-mono mt-1">
+                          <span>{formatBytes(item.size)}</span>
+                          <span>
+                            {new Date(item.created_at).toLocaleDateString([], {
+                              month: 'short',
+                              day: 'numeric',
+                            })}
+                          </span>
                         </div>
                       </div>
-                    ) : category === 'audio' ? (
-                      <div className="flex flex-col items-center justify-center text-primary space-y-1">
-                        <Music className="w-10 h-10" />
-                        <span className="text-[10px] font-mono uppercase tracking-wider text-muted-foreground">Audio Clip</span>
-                      </div>
-                    ) : (
-                      <div className="flex flex-col items-center justify-center text-rose-500 space-y-1.5 p-3 text-center">
-                        <FileText className="w-10 h-10" />
-                        <span className="text-[10px] font-mono uppercase tracking-wider px-2 py-0.5 rounded-md bg-rose-500/10 border border-rose-500/20 text-rose-400">
-                          {item.name.split('.').pop()?.toUpperCase() || 'DOCUMENT'}
-                        </span>
-                      </div>
-                    )}
 
-                    {/* Category Pill */}
-                    <span className="absolute top-2 left-2 text-[9px] font-mono uppercase tracking-wider px-2 py-0.5 rounded-md bg-background/85 backdrop-blur-md text-foreground border border-border/80 shadow-xs font-semibold">
-                      {category}
-                    </span>
-                  </div>
+                      {/* Action Buttons Row */}
+                      <div className="flex items-center justify-between mt-3 pt-2.5 border-t border-border">
+                        <div className="flex items-center space-x-1">
+                          <button
+                            type="button"
+                            onClick={() => handleCopyLink(item)}
+                            className="p-1.5 rounded-lg text-muted-foreground hover:text-primary hover:bg-primary/10 transition-colors cursor-pointer"
+                            title="Copy Public Link"
+                          >
+                            {copiedId === item.id ? (
+                              <Check className="w-3.5 h-3.5 text-emerald-500" />
+                            ) : (
+                              <Copy className="w-3.5 h-3.5" />
+                            )}
+                          </button>
 
-                  {/* Card Info */}
-                  <div className="p-3.5 flex-1 flex flex-col justify-between">
-                    <div>
-                      <h4
-                        className="text-xs font-bold text-foreground line-clamp-1 group-hover:text-primary transition-colors"
-                        title={item.name}
-                      >
-                        {item.name}
-                      </h4>
-                      <div className="flex items-center justify-between text-[11px] text-muted-foreground font-mono mt-1">
-                        <span>{formatBytes(item.size)}</span>
-                        <span>
-                          {new Date(item.created_at).toLocaleDateString([], {
-                            month: 'short',
-                            day: 'numeric',
-                          })}
-                        </span>
-                      </div>
-                    </div>
+                          <a
+                            href={item.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            download={item.name}
+                            className="p-1.5 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
+                            title="Open / Download File"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                          </a>
+                        </div>
 
-                    {/* Action Buttons Row */}
-                    <div className="flex items-center justify-between mt-3 pt-2.5 border-t border-border">
-                      <div className="flex items-center space-x-1">
                         <button
                           type="button"
-                          onClick={() => handleCopyLink(item)}
-                          className="p-1.5 rounded-lg text-muted-foreground hover:text-primary hover:bg-primary/10 transition-colors cursor-pointer"
-                          title="Copy Public Link"
+                          onClick={() => setItemToDelete(item)}
+                          className="p-1.5 rounded-lg text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors cursor-pointer"
+                          title="Delete File"
                         >
-                          {copiedId === item.id ? (
-                            <Check className="w-3.5 h-3.5 text-emerald-500" />
-                          ) : (
-                            <Copy className="w-3.5 h-3.5" />
-                          )}
+                          <Trash2 className="w-3.5 h-3.5" />
                         </button>
-
-                        <a
-                          href={item.url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          download={item.name}
-                          className="p-1.5 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
-                          title="Open / Download File"
-                        >
-                          <Download className="w-3.5 h-3.5" />
-                        </a>
                       </div>
-
-                      <button
-                        type="button"
-                        onClick={() => setItemToDelete(item)}
-                        className="p-1.5 rounded-lg text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors cursor-pointer"
-                        title="Delete File"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
                     </div>
                   </div>
+                );
+              })}
+            </div>
+
+            {/* Media Pagination Controls */}
+            {filteredMedia.length > 0 && (
+              <div className="p-4 rounded-2xl glass-panel border border-border flex flex-col sm:flex-row items-center justify-between gap-3">
+                <div className="text-xs text-muted-foreground font-medium">
+                  Showing <span className="font-semibold text-foreground">{(mediaCurrentPage - 1) * MEDIA_PER_PAGE + 1}</span> to{' '}
+                  <span className="font-semibold text-foreground">{Math.min(mediaCurrentPage * MEDIA_PER_PAGE, filteredMedia.length)}</span> of{' '}
+                  <span className="font-semibold text-foreground">{filteredMedia.length}</span> media files
                 </div>
-              );
-            })}
+
+                {totalMediaPages > 1 && (
+                  <div className="flex items-center space-x-1">
+                    <button
+                      type="button"
+                      onClick={() => setMediaCurrentPage(p => Math.max(1, p - 1))}
+                      disabled={mediaCurrentPage === 1}
+                      className="p-1.5 rounded-lg border border-border bg-card hover:bg-muted disabled:opacity-40 disabled:pointer-events-none text-muted-foreground hover:text-foreground cursor-pointer"
+                      title="Previous Page"
+                    >
+                      <ChevronLeft className="w-4 h-4" />
+                    </button>
+
+                    {Array.from({ length: totalMediaPages }).map((_, idx) => {
+                      const pageNum = idx + 1;
+                      if (
+                        pageNum === 1 || 
+                        pageNum === totalMediaPages || 
+                        (pageNum >= mediaCurrentPage - 1 && pageNum <= mediaCurrentPage + 1)
+                      ) {
+                        return (
+                          <button
+                            key={pageNum}
+                            type="button"
+                            onClick={() => setMediaCurrentPage(pageNum)}
+                            className={cn(
+                              "w-7 h-7 rounded-lg text-xs font-semibold flex items-center justify-center transition-colors cursor-pointer",
+                              mediaCurrentPage === pageNum
+                                ? "bg-primary text-primary-foreground shadow-2xs font-bold"
+                                : "border border-border bg-card hover:bg-muted text-muted-foreground hover:text-foreground"
+                            )}
+                          >
+                            {pageNum}
+                          </button>
+                        );
+                      } else if (
+                        (pageNum === mediaCurrentPage - 2 && pageNum > 1) ||
+                        (pageNum === mediaCurrentPage + 2 && pageNum < totalMediaPages)
+                      ) {
+                        return <span key={pageNum} className="text-muted-foreground text-xs px-0.5">...</span>;
+                      }
+                      return null;
+                    })}
+
+                    <button
+                      type="button"
+                      onClick={() => setMediaCurrentPage(p => Math.min(totalMediaPages, p + 1))}
+                      disabled={mediaCurrentPage === totalMediaPages}
+                      className="p-1.5 rounded-lg border border-border bg-card hover:bg-muted disabled:opacity-40 disabled:pointer-events-none text-muted-foreground hover:text-foreground cursor-pointer"
+                      title="Next Page"
+                    >
+                      <ChevronRight className="w-4 h-4" />
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         )}
       </div>

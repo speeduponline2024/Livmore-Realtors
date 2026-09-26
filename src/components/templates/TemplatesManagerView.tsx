@@ -14,7 +14,9 @@ import {
   Video,
   ExternalLink,
   Sliders,
-  AlertTriangle
+  AlertTriangle,
+  ChevronLeft,
+  ChevronRight
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { 
@@ -123,6 +125,19 @@ export const TemplatesManagerView: React.FC<TemplatesManagerViewProps> = ({
       return true;
     });
   }, [templates, searchQuery, statusFilter, categoryFilter]);
+
+  const [templateCurrentPage, setTemplateCurrentPage] = useState(1);
+  const TEMPLATES_PER_PAGE = 9;
+
+  useEffect(() => {
+    setTemplateCurrentPage(1);
+  }, [searchQuery, statusFilter, categoryFilter]);
+
+  const totalTemplatePages = Math.max(1, Math.ceil(filteredTemplates.length / TEMPLATES_PER_PAGE));
+  const paginatedTemplates = useMemo(() => {
+    const start = (templateCurrentPage - 1) * TEMPLATES_PER_PAGE;
+    return filteredTemplates.slice(start, start + TEMPLATES_PER_PAGE);
+  }, [filteredTemplates, templateCurrentPage]);
 
   // Stat metrics
   const totalCount = templates.length;
@@ -391,7 +406,7 @@ export const TemplatesManagerView: React.FC<TemplatesManagerViewProps> = ({
             </button>
           </div>
         ) : (
-          filteredTemplates.map(template => {
+          paginatedTemplates.map(template => {
             const isApproved = template.status === 'APPROVED';
             const isPending = template.status === 'PENDING';
             const isRejected = template.status === 'REJECTED';
@@ -585,6 +600,72 @@ export const TemplatesManagerView: React.FC<TemplatesManagerViewProps> = ({
           })
         )}
       </section>
+
+      {/* Templates Pagination Controls */}
+      {filteredTemplates.length > 0 && (
+        <div className="p-4 rounded-2xl glass-panel border border-border flex flex-col sm:flex-row items-center justify-between gap-3">
+          <div className="text-xs text-muted-foreground font-medium">
+            Showing <span className="font-semibold text-foreground">{(templateCurrentPage - 1) * TEMPLATES_PER_PAGE + 1}</span> to{' '}
+            <span className="font-semibold text-foreground">{Math.min(templateCurrentPage * TEMPLATES_PER_PAGE, filteredTemplates.length)}</span> of{' '}
+            <span className="font-semibold text-foreground">{filteredTemplates.length}</span> templates
+          </div>
+
+          {totalTemplatePages > 1 && (
+            <div className="flex items-center space-x-1">
+              <button
+                type="button"
+                onClick={() => setTemplateCurrentPage(p => Math.max(1, p - 1))}
+                disabled={templateCurrentPage === 1}
+                className="p-1.5 rounded-lg border border-border bg-card hover:bg-muted disabled:opacity-40 disabled:pointer-events-none text-muted-foreground hover:text-foreground cursor-pointer"
+                title="Previous Page"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+
+              {Array.from({ length: totalTemplatePages }).map((_, idx) => {
+                const pageNum = idx + 1;
+                if (
+                  pageNum === 1 || 
+                  pageNum === totalTemplatePages || 
+                  (pageNum >= templateCurrentPage - 1 && pageNum <= templateCurrentPage + 1)
+                ) {
+                  return (
+                    <button
+                      key={pageNum}
+                      type="button"
+                      onClick={() => setTemplateCurrentPage(pageNum)}
+                      className={cn(
+                        "w-7 h-7 rounded-lg text-xs font-semibold flex items-center justify-center transition-colors cursor-pointer",
+                        templateCurrentPage === pageNum
+                          ? "bg-primary text-primary-foreground shadow-2xs font-bold"
+                          : "border border-border bg-card hover:bg-muted text-muted-foreground hover:text-foreground"
+                      )}
+                    >
+                      {pageNum}
+                    </button>
+                  );
+                } else if (
+                  (pageNum === templateCurrentPage - 2 && pageNum > 1) ||
+                  (pageNum === templateCurrentPage + 2 && pageNum < totalTemplatePages)
+                ) {
+                  return <span key={pageNum} className="text-muted-foreground text-xs px-0.5">...</span>;
+                }
+                return null;
+              })}
+
+              <button
+                type="button"
+                onClick={() => setTemplateCurrentPage(p => Math.min(totalTemplatePages, p + 1))}
+                disabled={templateCurrentPage === totalTemplatePages}
+                className="p-1.5 rounded-lg border border-border bg-card hover:bg-muted disabled:opacity-40 disabled:pointer-events-none text-muted-foreground hover:text-foreground cursor-pointer"
+                title="Next Page"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Template Variable Mapping Modal */}
       {mappingModalTemplate && (

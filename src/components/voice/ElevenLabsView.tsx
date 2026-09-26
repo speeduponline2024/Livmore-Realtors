@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { 
   PhoneCall, 
   Settings, 
@@ -24,7 +24,9 @@ import {
   Play,
   Volume2,
   ExternalLink,
-  Calendar
+  Calendar,
+  ChevronLeft,
+  ChevronRight
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { cn, formatPhoneNumber } from '@/lib/utils';
@@ -152,11 +154,17 @@ export const ElevenLabsView: React.FC<ElevenLabsViewProps> = ({ onOpenLead }) =>
   const [selectedCallLog, setSelectedCallLog] = useState<CallLog | null>(null);
   const [selectedLeadForModal, setSelectedLeadForModal] = useState<CrmLead | null>(null);
 
-  // Pagination for Call Logs (20 per page)
+  // Pagination for Call Logs (20 per fetch batch, 10 per table page)
   const CALL_LOGS_PAGE_SIZE = 20;
+  const LOGS_PER_PAGE = 10;
+  const [logsCurrentPage, setLogsCurrentPage] = useState(1);
   const [callPage, setCallPage] = useState(0);
   const [hasMoreCalls, setHasMoreCalls] = useState(true);
   const [isLoadingMoreCalls, setIsLoadingMoreCalls] = useState(false);
+
+  // Pagination for Scheduled Queue (10 per page)
+  const QUEUE_PER_PAGE = 10;
+  const [queueCurrentPage, setQueueCurrentPage] = useState(1);
 
   // In-app Call Dispatch Modal State
   const [dispatchedCallInfo, setDispatchedCallInfo] = useState<{
@@ -792,6 +800,27 @@ export const ElevenLabsView: React.FC<ElevenLabsViewProps> = ({ onOpenLead }) =>
     return true;
   });
 
+  // Reset to page 1 on filter or data changes
+  useEffect(() => {
+    setLogsCurrentPage(1);
+  }, [callStatusFilter]);
+
+  useEffect(() => {
+    setQueueCurrentPage(1);
+  }, [queueFilter]);
+
+  const totalLogPages = Math.max(1, Math.ceil(filteredLogs.length / LOGS_PER_PAGE));
+  const paginatedLogs = useMemo(() => {
+    const start = (logsCurrentPage - 1) * LOGS_PER_PAGE;
+    return filteredLogs.slice(start, start + LOGS_PER_PAGE);
+  }, [filteredLogs, logsCurrentPage]);
+
+  const totalQueuePages = Math.max(1, Math.ceil(filteredScheduledLeads.length / QUEUE_PER_PAGE));
+  const paginatedQueueLeads = useMemo(() => {
+    const start = (queueCurrentPage - 1) * QUEUE_PER_PAGE;
+    return filteredScheduledLeads.slice(start, start + QUEUE_PER_PAGE);
+  }, [filteredScheduledLeads, queueCurrentPage]);
+
   return (
     <div className="w-full px-6 lg:px-10 py-8 space-y-8 bg-background text-foreground">
       
@@ -1162,21 +1191,20 @@ export const ElevenLabsView: React.FC<ElevenLabsViewProps> = ({ onOpenLead }) =>
                     <th className="px-6 py-3">Preferred Call Time</th>
                     <th className="px-6 py-3">Status</th>
                     <th className="px-6 py-3">Duration</th>
-                    <th className="px-6 py-3">AI Call Summary / Diagnostics</th>
                     <th className="px-6 py-3 text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border">
                   {filteredLogs.length === 0 ? (
                     <tr>
-                      <td colSpan={7} className="px-6 py-10 text-center text-muted-foreground text-xs italic">
+                      <td colSpan={6} className="px-6 py-10 text-center text-muted-foreground text-xs italic">
                         {callLogs.length === 0 
                           ? 'No calls logged yet. Click "Call Lead Now" or schedule preferred call times.' 
                           : 'No calls found matching the selected filter.'}
                       </td>
                     </tr>
                   ) : (
-                    filteredLogs.map((log) => {
+                    paginatedLogs.map((log) => {
                       const lead = log.lead || leads.find(l => l.id === log.lead_id);
                       const contact = log.contact || lead?.contact;
                       const isFailed = log.status === 'failed' || log.status === 'no-answer' || log.status === 'busy';
@@ -1311,40 +1339,6 @@ export const ElevenLabsView: React.FC<ElevenLabsViewProps> = ({ onOpenLead }) =>
                             </div>
                           </td>
 
-                          <td className="px-6 py-3.5 max-w-md">
-                            {isFailed ? (
-                              <div className="p-2 bg-red-50 border border-red-200 rounded-lg text-red-900 text-xs">
-                                <div className="font-bold flex items-center space-x-1 text-[11px] text-red-700">
-                                  <AlertCircle className="w-3 h-3 text-red-600 shrink-0" />
-                                  <span>Failure Diagnostic:</span>
-                                </div>
-                                <p className="font-mono text-[11px] text-red-800 line-clamp-2 mt-0.5">
-                                  {String((log.analysis as Record<string, any>)?.error || log.summary || 'Call dispatch failed')}
-                                </p>
-                              </div>
-                            ) : (
-                              <div className="space-y-1">
-                                {Boolean((log.analysis as Record<string, any>)?.summary_title) && (
-                                  <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200">
-                                    🎯 {String((log.analysis as Record<string, any>).summary_title)}
-                                  </span>
-                                )}
-                                <p className="line-clamp-2 text-slate-600 leading-relaxed">
-                                  {log.summary || 'Summary generating...'}
-                                </p>
-                                {Boolean((log.analysis as Record<string, any>)?.extracted_variables) && (
-                                  <div className="flex items-center gap-1 flex-wrap pt-0.5">
-                                    {Object.entries((log.analysis as Record<string, any>).extracted_variables as Record<string, any>).slice(0, 3).map(([k, v]) => (
-                                      <span key={k} className="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-mono font-semibold bg-blue-50 text-blue-800 border border-blue-200">
-                                        {k}: {String(v)}
-                                      </span>
-                                    ))}
-                                  </div>
-                                )}
-                              </div>
-                            )}
-                          </td>
-
                           <td className="px-6 py-3.5 text-right whitespace-nowrap space-x-2">
                             {isFailed && (
                               <button
@@ -1394,28 +1388,92 @@ export const ElevenLabsView: React.FC<ElevenLabsViewProps> = ({ onOpenLead }) =>
               </table>
 
               {/* Call Logs Pagination Controls */}
-              {hasMoreCalls && (
-                <div className="p-4 bg-slate-50/70 border-t border-slate-200 flex items-center justify-between">
-                  <span className="text-xs text-slate-500 font-medium">
-                    Showing {callLogs.length} call logs (20 per batch)
-                  </span>
-                  <button
-                    type="button"
-                    onClick={loadMoreCalls}
-                    disabled={isLoadingMoreCalls}
-                    className="px-4 py-1.5 bg-white hover:bg-slate-100 border border-slate-200 rounded-xl text-xs font-bold text-slate-700 transition-all disabled:opacity-50 cursor-pointer shadow-2xs hover:shadow-xs flex items-center gap-1.5"
-                  >
-                    {isLoadingMoreCalls ? (
-                      <>
-                        <RefreshCw className="w-3.5 h-3.5 animate-spin text-blue-600" />
-                        <span>Loading more calls...</span>
-                      </>
-                    ) : (
-                      <span>Load More Calls</span>
-                    )}
-                  </button>
+              <div className="p-4 bg-slate-50/70 border-t border-slate-200 flex flex-col sm:flex-row items-center justify-between gap-3">
+                <div className="flex items-center space-x-2 text-xs text-slate-500 font-medium">
+                  {filteredLogs.length > 0 ? (
+                    <span>
+                      Showing <span className="font-semibold text-slate-800">{(logsCurrentPage - 1) * LOGS_PER_PAGE + 1}</span> to{' '}
+                      <span className="font-semibold text-slate-800">{Math.min(logsCurrentPage * LOGS_PER_PAGE, filteredLogs.length)}</span> of{' '}
+                      <span className="font-semibold text-slate-800">{filteredLogs.length}</span> calls
+                    </span>
+                  ) : (
+                    <span>0 calls</span>
+                  )}
+                  {hasMoreCalls && (
+                    <span className="text-[11px] text-slate-400">({callLogs.length} loaded in memory)</span>
+                  )}
                 </div>
-              )}
+
+                <div className="flex items-center space-x-2">
+                  {hasMoreCalls && (
+                    <button
+                      type="button"
+                      onClick={loadMoreCalls}
+                      disabled={isLoadingMoreCalls}
+                      className="px-3 py-1.5 bg-white hover:bg-slate-100 border border-slate-200 rounded-lg text-xs font-semibold text-slate-700 transition-all disabled:opacity-50 cursor-pointer shadow-2xs hover:shadow-xs flex items-center gap-1.5 mr-2"
+                      title="Fetch older calls from database"
+                    >
+                      <RefreshCw className={cn("w-3.5 h-3.5 text-blue-600", isLoadingMoreCalls && "animate-spin")} />
+                      <span>{isLoadingMoreCalls ? 'Loading...' : 'Load Older Calls'}</span>
+                    </button>
+                  )}
+
+                  {totalLogPages > 1 && (
+                    <div className="flex items-center space-x-1">
+                      <button
+                        type="button"
+                        onClick={() => setLogsCurrentPage(p => Math.max(1, p - 1))}
+                        disabled={logsCurrentPage === 1}
+                        className="p-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 disabled:pointer-events-none text-slate-600 cursor-pointer"
+                        title="Previous Page"
+                      >
+                        <ChevronLeft className="w-4 h-4" />
+                      </button>
+
+                      {Array.from({ length: totalLogPages }).map((_, idx) => {
+                        const pageNum = idx + 1;
+                        if (
+                          pageNum === 1 || 
+                          pageNum === totalLogPages || 
+                          (pageNum >= logsCurrentPage - 1 && pageNum <= logsCurrentPage + 1)
+                        ) {
+                          return (
+                            <button
+                              key={pageNum}
+                              type="button"
+                              onClick={() => setLogsCurrentPage(pageNum)}
+                              className={cn(
+                                "w-7 h-7 rounded-lg text-xs font-semibold flex items-center justify-center transition-colors cursor-pointer",
+                                logsCurrentPage === pageNum
+                                  ? "bg-blue-600 text-white shadow-2xs"
+                                  : "border border-slate-200 bg-white hover:bg-slate-50 text-slate-700"
+                              )}
+                            >
+                              {pageNum}
+                            </button>
+                          );
+                        } else if (
+                          (pageNum === logsCurrentPage - 2 && pageNum > 1) ||
+                          (pageNum === logsCurrentPage + 2 && pageNum < totalLogPages)
+                        ) {
+                          return <span key={pageNum} className="text-slate-400 text-xs px-0.5">...</span>;
+                        }
+                        return null;
+                      })}
+
+                      <button
+                        type="button"
+                        onClick={() => setLogsCurrentPage(p => Math.min(totalLogPages, p + 1))}
+                        disabled={logsCurrentPage === totalLogPages}
+                        className="p-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 disabled:pointer-events-none text-slate-600 cursor-pointer"
+                        title="Next Page"
+                      >
+                        <ChevronRight className="w-4 h-4" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
             </div>
           ) : (
             /* VIEW 2: SCHEDULED CALLS QUEUE */
@@ -1438,7 +1496,7 @@ export const ElevenLabsView: React.FC<ElevenLabsViewProps> = ({ onOpenLead }) =>
                       </td>
                     </tr>
                   ) : (
-                    filteredScheduledLeads.map((lead) => {
+                    paginatedQueueLeads.map((lead) => {
                       const contact = lead.contact;
                       const prefTime = lead.preferred_call_time!;
                       const leadDate = new Date(prefTime);
@@ -1571,6 +1629,72 @@ export const ElevenLabsView: React.FC<ElevenLabsViewProps> = ({ onOpenLead }) =>
                   )}
                 </tbody>
               </table>
+
+              {/* Scheduled Queue Pagination Controls */}
+              {filteredScheduledLeads.length > 0 && (
+                <div className="p-4 bg-slate-50/70 border-t border-slate-200 flex flex-col sm:flex-row items-center justify-between gap-3">
+                  <div className="text-xs text-slate-500 font-medium">
+                    Showing <span className="font-semibold text-slate-800">{(queueCurrentPage - 1) * QUEUE_PER_PAGE + 1}</span> to{' '}
+                    <span className="font-semibold text-slate-800">{Math.min(queueCurrentPage * QUEUE_PER_PAGE, filteredScheduledLeads.length)}</span> of{' '}
+                    <span className="font-semibold text-slate-800">{filteredScheduledLeads.length}</span> scheduled calls
+                  </div>
+
+                  {totalQueuePages > 1 && (
+                    <div className="flex items-center space-x-1">
+                      <button
+                        type="button"
+                        onClick={() => setQueueCurrentPage(p => Math.max(1, p - 1))}
+                        disabled={queueCurrentPage === 1}
+                        className="p-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 disabled:pointer-events-none text-slate-600 cursor-pointer"
+                        title="Previous Page"
+                      >
+                        <ChevronLeft className="w-4 h-4" />
+                      </button>
+
+                      {Array.from({ length: totalQueuePages }).map((_, idx) => {
+                        const pageNum = idx + 1;
+                        if (
+                          pageNum === 1 || 
+                          pageNum === totalQueuePages || 
+                          (pageNum >= queueCurrentPage - 1 && pageNum <= queueCurrentPage + 1)
+                        ) {
+                          return (
+                            <button
+                              key={pageNum}
+                              type="button"
+                              onClick={() => setQueueCurrentPage(pageNum)}
+                              className={cn(
+                                "w-7 h-7 rounded-lg text-xs font-semibold flex items-center justify-center transition-colors cursor-pointer",
+                                queueCurrentPage === pageNum
+                                  ? "bg-blue-600 text-white shadow-2xs"
+                                  : "border border-slate-200 bg-white hover:bg-slate-50 text-slate-700"
+                              )}
+                            >
+                              {pageNum}
+                            </button>
+                          );
+                        } else if (
+                          (pageNum === queueCurrentPage - 2 && pageNum > 1) ||
+                          (pageNum === queueCurrentPage + 2 && pageNum < totalQueuePages)
+                        ) {
+                          return <span key={pageNum} className="text-slate-400 text-xs px-0.5">...</span>;
+                        }
+                        return null;
+                      })}
+
+                      <button
+                        type="button"
+                        onClick={() => setQueueCurrentPage(p => Math.min(totalQueuePages, p + 1))}
+                        disabled={queueCurrentPage === totalQueuePages}
+                        className="p-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 disabled:pointer-events-none text-slate-600 cursor-pointer"
+                        title="Next Page"
+                      >
+                        <ChevronRight className="w-4 h-4" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -2067,7 +2191,7 @@ export const ElevenLabsView: React.FC<ElevenLabsViewProps> = ({ onOpenLead }) =>
       {/* MODAL 1: Transcript, Audio & Lead Intelligence Viewer */}
       {selectedCallLog && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
-          <div className="bg-card rounded-2xl shadow-2xl border border-border w-full max-w-2xl max-h-[90vh] overflow-hidden flex flex-col">
+          <div className="bg-card rounded-2xl shadow-2xl border border-border w-full max-w-3xl max-h-[90vh] overflow-hidden flex flex-col min-w-0">
             {/* Modal Header */}
             <div className="px-6 py-4 border-b border-border flex items-center justify-between bg-muted/40">
               <div className="flex items-center space-x-3">
@@ -2087,9 +2211,9 @@ export const ElevenLabsView: React.FC<ElevenLabsViewProps> = ({ onOpenLead }) =>
                     <span
                       className={cn(
                         "inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold border",
-                        selectedCallLog.status === 'completed' ? "bg-emerald-500/10 text-emerald-400 border-emerald-500/20" :
+                        selectedCallLog.status === 'completed' ? "bg-emerald-500/10 text-emerald-400 border border-emerald-500/20" :
                         selectedCallLog.status === 'in-progress' ? "bg-primary/10 text-primary border-primary/20" :
-                        "bg-destructive/10 text-destructive border-destructive/20"
+                        "bg-destructive/10 text-destructive border border-destructive/20"
                       )}
                     >
                       {selectedCallLog.status}
@@ -2128,14 +2252,14 @@ export const ElevenLabsView: React.FC<ElevenLabsViewProps> = ({ onOpenLead }) =>
             </div>
 
             {/* Modal Body */}
-            <div className="p-6 overflow-y-auto space-y-5">
+            <div className="p-6 overflow-y-auto space-y-5 min-w-0">
               
               {/* Failure Diagnostic Alert if Failed */}
               {(selectedCallLog.status === 'failed' || selectedCallLog.status === 'no-answer' || selectedCallLog.status === 'busy') && (
-                <div className="p-3.5 bg-red-50 border border-red-200 rounded-xl text-xs space-y-2">
+                <div className="p-3.5 bg-red-50 border border-red-200 rounded-xl text-xs space-y-2 min-w-0 overflow-hidden">
                   <div className="flex items-center justify-between">
                     <div className="flex items-center space-x-1.5 text-red-900 font-bold text-[11px] uppercase tracking-wider">
-                      <AlertTriangle className="w-4 h-4 text-red-600" />
+                      <AlertTriangle className="w-4 h-4 text-red-600 shrink-0" />
                       <span>Call Dispatch Failure Diagnostic</span>
                     </div>
                     <button
@@ -2147,13 +2271,13 @@ export const ElevenLabsView: React.FC<ElevenLabsViewProps> = ({ onOpenLead }) =>
                       <span>{retryingLogId === selectedCallLog.id ? 'Retrying...' : 'Retry Call Now'}</span>
                     </button>
                   </div>
-                  <p className="text-red-800 font-mono text-xs leading-relaxed">
+                  <p className="text-red-800 font-mono text-xs leading-relaxed break-words">
                     {String((selectedCallLog.analysis as Record<string, any>)?.error || selectedCallLog.summary || 'Call dispatch failed')}
                   </p>
                   {Boolean((selectedCallLog.analysis as Record<string, any>)?.raw_error) && (
                     <div className="pt-1">
                       <span className="text-[10px] text-red-700 font-bold uppercase block mb-0.5">Telephony / API Response Details:</span>
-                      <pre className="text-[10px] bg-red-100/60 p-2 rounded text-red-950 font-mono overflow-x-auto max-h-32">
+                      <pre className="text-[10px] bg-red-100/60 p-2 rounded text-red-950 font-mono overflow-x-auto max-h-32 whitespace-pre-wrap break-all">
                         {JSON.stringify((selectedCallLog.analysis as Record<string, any>)?.raw_error, null, 2)}
                       </pre>
                     </div>
@@ -2170,8 +2294,8 @@ export const ElevenLabsView: React.FC<ElevenLabsViewProps> = ({ onOpenLead }) =>
                 if (!audioSrc && selectedCallLog.status !== 'completed') return null;
 
                 return (
-                  <div className="p-4 bg-gradient-to-r from-slate-900 via-slate-850 to-slate-900 rounded-2xl text-white shadow-xs border border-slate-750 space-y-3">
-                    <div className="flex items-center justify-between">
+                  <div className="p-4 bg-gradient-to-r from-slate-900 via-slate-850 to-slate-900 rounded-2xl text-white shadow-xs border border-slate-750 space-y-3 min-w-0 overflow-hidden">
+                    <div className="flex items-center justify-between flex-wrap gap-2">
                       <div className="flex items-center space-x-2.5">
                         <div className="w-8 h-8 rounded-xl bg-emerald-500/20 text-emerald-400 flex items-center justify-center border border-emerald-500/30">
                           <Volume2 className="w-4 h-4" />
@@ -2233,7 +2357,7 @@ export const ElevenLabsView: React.FC<ElevenLabsViewProps> = ({ onOpenLead }) =>
                 if (allKeys.length === 0) return null;
 
                 return (
-                  <div className="bg-slate-50/80 border border-slate-200 rounded-2xl p-4 space-y-3">
+                  <div className="bg-slate-50/80 border border-slate-200 rounded-2xl p-4 space-y-3 min-w-0 overflow-hidden">
                     <div className="flex items-center justify-between">
                       <div className="flex items-center space-x-2">
                         <div className="w-6 h-6 rounded-lg bg-indigo-50 text-indigo-600 flex items-center justify-center border border-indigo-200">
@@ -2244,7 +2368,7 @@ export const ElevenLabsView: React.FC<ElevenLabsViewProps> = ({ onOpenLead }) =>
                           <p className="text-[10px] text-slate-500">Structured data points extracted by ElevenLabs and synced to CRM</p>
                         </div>
                       </div>
-                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 shrink-0">
                         {allKeys.length} Variables
                       </span>
                     </div>
@@ -2259,17 +2383,17 @@ export const ElevenLabsView: React.FC<ElevenLabsViewProps> = ({ onOpenLead }) =>
                           : String(rawVal ?? '—');
 
                         return (
-                          <div key={key} className="p-3 bg-white rounded-xl border border-slate-200 shadow-2xs space-y-1.5">
-                            <div className="flex items-start justify-between gap-2">
-                              <span className="text-[11px] font-semibold text-slate-600 font-mono">
+                          <div key={key} className="p-3 bg-white rounded-xl border border-slate-200 shadow-2xs space-y-1.5 min-w-0 overflow-hidden">
+                            <div className="flex items-start justify-between gap-2 min-w-0">
+                              <span className="text-[11px] font-semibold text-slate-600 font-mono break-words max-w-[45%]">
                                 {key.replace(/_/g, ' ')}
                               </span>
-                              <span className="px-2 py-0.5 bg-indigo-50 text-indigo-800 border border-indigo-200 rounded-md text-xs font-bold font-mono shrink-0">
+                              <span className="px-2 py-0.5 bg-indigo-50 text-indigo-800 border border-indigo-200 rounded-md text-xs font-bold font-mono break-all text-right max-w-[55%]">
                                 {displayVal}
                               </span>
                             </div>
                             {rationale && (
-                              <p className="text-[10px] text-slate-500 leading-relaxed italic bg-slate-50 p-2 rounded-lg border border-slate-100">
+                              <p className="text-[10px] text-slate-500 leading-relaxed italic bg-slate-50 p-2 rounded-lg border border-slate-100 break-words">
                                 <span className="font-semibold text-slate-700 not-italic">AI Rationale: </span>
                                 "{rationale}"
                               </p>
@@ -2284,20 +2408,20 @@ export const ElevenLabsView: React.FC<ElevenLabsViewProps> = ({ onOpenLead }) =>
 
               {/* AI Summary & Outcome Title */}
               {(selectedCallLog.summary || (selectedCallLog.analysis as Record<string, any>)?.summary_title) && (
-                <div className="p-4 bg-emerald-50/80 border border-emerald-200 rounded-2xl text-xs space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="font-bold text-emerald-900 text-[11px] uppercase tracking-wider flex items-center space-x-1.5">
+                <div className="p-4 bg-emerald-50/80 border border-emerald-200 rounded-2xl text-xs space-y-2 min-w-0 overflow-hidden">
+                  <div className="flex items-center justify-between gap-2 min-w-0">
+                    <span className="font-bold text-emerald-900 text-[11px] uppercase tracking-wider flex items-center space-x-1.5 shrink-0">
                       <Sparkles className="w-3.5 h-3.5 text-emerald-600" />
                       <span>AI Call Outcome & Summary</span>
                     </span>
                     {Boolean((selectedCallLog.analysis as Record<string, any>)?.summary_title) && (
-                      <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300 shadow-2xs">
+                      <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300 shadow-2xs break-words truncate max-w-[50%] text-right" title={String((selectedCallLog.analysis as Record<string, any>).summary_title)}>
                         🎯 {String((selectedCallLog.analysis as Record<string, any>).summary_title)}
                       </span>
                     )}
                   </div>
                   {selectedCallLog.summary && (
-                    <p className="text-emerald-900/90 leading-relaxed whitespace-pre-wrap">
+                    <p className="text-emerald-900/90 leading-relaxed whitespace-pre-wrap break-words">
                       {selectedCallLog.summary}
                     </p>
                   )}
@@ -2305,7 +2429,7 @@ export const ElevenLabsView: React.FC<ElevenLabsViewProps> = ({ onOpenLead }) =>
               )}
 
               {/* Transcript */}
-              <div>
+              <div className="min-w-0">
                 <div className="flex items-center justify-between mb-2">
                   <h4 className="text-xs font-bold text-slate-900">Conversation Transcript</h4>
                   <span className="text-[10px] text-slate-400 font-mono">
@@ -2317,7 +2441,7 @@ export const ElevenLabsView: React.FC<ElevenLabsViewProps> = ({ onOpenLead }) =>
                     <p className="text-slate-400 text-xs italic text-center py-4">No transcript available for this call.</p>
                   ) : (
                     selectedCallLog.transcript.map((turn, i) => (
-                      <div key={i} className="text-xs flex items-start space-x-2.5">
+                      <div key={i} className="text-xs flex items-start space-x-2.5 min-w-0">
                         <span className={cn(
                           "font-bold uppercase text-[9px] px-2 py-0.5 rounded-md shrink-0 tracking-wider",
                           turn.role === 'agent' 
@@ -2326,7 +2450,7 @@ export const ElevenLabsView: React.FC<ElevenLabsViewProps> = ({ onOpenLead }) =>
                         )}>
                           {turn.role === 'agent' ? 'AI Voice Agent' : 'Customer'}
                         </span>
-                        <p className="text-slate-800 flex-1 leading-relaxed">{turn.message}</p>
+                        <p className="text-slate-800 flex-1 leading-relaxed break-words min-w-0">{turn.message}</p>
                       </div>
                     ))
                   )}

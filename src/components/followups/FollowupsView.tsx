@@ -28,7 +28,9 @@ import {
   PhoneCall,
   UserCheck,
   AlertCircle,
-  FileText
+  FileText,
+  ChevronLeft,
+  ChevronRight
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { cn, formatPhoneNumber } from '@/lib/utils';
@@ -79,11 +81,16 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
   const [copiedPayload, setCopiedPayload] = useState(false);
   const [copiedActionPayload, setCopiedActionPayload] = useState(false);
 
-  // Filters for Automated Re-engagement
+  // Filters & Pagination for Automated Re-engagement
   const [candidateFilter, setCandidateFilter] = useState<'all' | 'due' | 'upcoming'>('all');
   const [candidateSearch, setCandidateSearch] = useState('');
+  const [candidatesCurrentPage, setCandidatesCurrentPage] = useState(1);
+  const CANDIDATES_PER_PAGE = 9;
+
   const [historyFilter, setHistoryFilter] = useState<'all' | 'template' | 'call' | 'none'>('all');
   const [historySearch, setHistorySearch] = useState('');
+  const [historyCurrentPage, setHistoryCurrentPage] = useState(1);
+  const HISTORY_PER_PAGE = 8;
 
   // CRM Tasks State
   const [tasks, setTasks] = useState<EnrichedTask[]>([]);
@@ -258,6 +265,27 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
       return true;
     });
   }, [actionHistory, historyFilter, historySearch]);
+
+  // Reset pagination to page 1 on filter/search change
+  useEffect(() => {
+    setCandidatesCurrentPage(1);
+  }, [candidateFilter, candidateSearch]);
+
+  useEffect(() => {
+    setHistoryCurrentPage(1);
+  }, [historyFilter, historySearch]);
+
+  const totalCandidatePages = Math.max(1, Math.ceil(filteredCandidates.length / CANDIDATES_PER_PAGE));
+  const paginatedCandidates = useMemo(() => {
+    const start = (candidatesCurrentPage - 1) * CANDIDATES_PER_PAGE;
+    return filteredCandidates.slice(start, start + CANDIDATES_PER_PAGE);
+  }, [filteredCandidates, candidatesCurrentPage]);
+
+  const totalHistoryPages = Math.max(1, Math.ceil(filteredHistory.length / HISTORY_PER_PAGE));
+  const paginatedHistory = useMemo(() => {
+    const start = (historyCurrentPage - 1) * HISTORY_PER_PAGE;
+    return filteredHistory.slice(start, start + HISTORY_PER_PAGE);
+  }, [filteredHistory, historyCurrentPage]);
 
   // KPI Metrics Calculation
   const metrics = useMemo(() => {
@@ -1168,7 +1196,7 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
                     </div>
                   ) : (
                     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
-                      {filteredCandidates.map(candidate => {
+                      {paginatedCandidates.map(candidate => {
                         const sourceMeta = getSourceBadge(candidate.last_activity_source);
                         const isTriggering = isTriggeringId === candidate.lead_id;
 
@@ -1281,6 +1309,72 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
                       })}
                     </div>
                   )}
+
+                  {/* Candidates Pagination Controls */}
+                  {filteredCandidates.length > 0 && (
+                    <div className="pt-3 border-t border-border flex flex-col sm:flex-row items-center justify-between gap-3">
+                      <div className="text-xs text-muted-foreground font-medium">
+                        Showing <span className="font-semibold text-foreground">{(candidatesCurrentPage - 1) * CANDIDATES_PER_PAGE + 1}</span> to{' '}
+                        <span className="font-semibold text-foreground">{Math.min(candidatesCurrentPage * CANDIDATES_PER_PAGE, filteredCandidates.length)}</span> of{' '}
+                        <span className="font-semibold text-foreground">{filteredCandidates.length}</span> leads
+                      </div>
+
+                      {totalCandidatePages > 1 && (
+                        <div className="flex items-center space-x-1">
+                          <button
+                            type="button"
+                            onClick={() => setCandidatesCurrentPage(p => Math.max(1, p - 1))}
+                            disabled={candidatesCurrentPage === 1}
+                            className="p-1.5 rounded-lg border border-border bg-card hover:bg-muted disabled:opacity-40 disabled:pointer-events-none text-muted-foreground hover:text-foreground cursor-pointer"
+                            title="Previous Page"
+                          >
+                            <ChevronLeft className="w-4 h-4" />
+                          </button>
+
+                          {Array.from({ length: totalCandidatePages }).map((_, idx) => {
+                            const pageNum = idx + 1;
+                            if (
+                              pageNum === 1 || 
+                              pageNum === totalCandidatePages || 
+                              (pageNum >= candidatesCurrentPage - 1 && pageNum <= candidatesCurrentPage + 1)
+                            ) {
+                              return (
+                                <button
+                                  key={pageNum}
+                                  type="button"
+                                  onClick={() => setCandidatesCurrentPage(pageNum)}
+                                  className={cn(
+                                    "w-7 h-7 rounded-lg text-xs font-semibold flex items-center justify-center transition-colors cursor-pointer",
+                                    candidatesCurrentPage === pageNum
+                                      ? "bg-primary text-primary-foreground shadow-2xs"
+                                      : "border border-border bg-card hover:bg-muted text-muted-foreground hover:text-foreground"
+                                  )}
+                                >
+                                  {pageNum}
+                                </button>
+                              );
+                            } else if (
+                              (pageNum === candidatesCurrentPage - 2 && pageNum > 1) ||
+                              (pageNum === candidatesCurrentPage + 2 && pageNum < totalCandidatePages)
+                            ) {
+                              return <span key={pageNum} className="text-muted-foreground text-xs px-0.5">...</span>;
+                            }
+                            return null;
+                          })}
+
+                          <button
+                            type="button"
+                            onClick={() => setCandidatesCurrentPage(p => Math.min(totalCandidatePages, p + 1))}
+                            disabled={candidatesCurrentPage === totalCandidatePages}
+                            className="p-1.5 rounded-lg border border-border bg-card hover:bg-muted disabled:opacity-40 disabled:pointer-events-none text-muted-foreground hover:text-foreground cursor-pointer"
+                            title="Next Page"
+                          >
+                            <ChevronRight className="w-4 h-4" />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 {/* 2. DISPATCHED ACTION HISTORY */}
@@ -1344,7 +1438,7 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
                     </div>
                   ) : (
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-                      {filteredHistory.map(act => {
+                      {paginatedHistory.map(act => {
                         let dateStr = act.timestamp;
                         try {
                           dateStr = new Date(act.timestamp).toLocaleString('en-IN', {
@@ -1420,6 +1514,72 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
                           </div>
                         );
                       })}
+                    </div>
+                  )}
+
+                  {/* Action History Pagination Controls */}
+                  {filteredHistory.length > 0 && (
+                    <div className="pt-3 border-t border-border flex flex-col sm:flex-row items-center justify-between gap-3">
+                      <div className="text-xs text-muted-foreground font-medium">
+                        Showing <span className="font-semibold text-foreground">{(historyCurrentPage - 1) * HISTORY_PER_PAGE + 1}</span> to{' '}
+                        <span className="font-semibold text-foreground">{Math.min(historyCurrentPage * HISTORY_PER_PAGE, filteredHistory.length)}</span> of{' '}
+                        <span className="font-semibold text-foreground">{filteredHistory.length}</span> actions
+                      </div>
+
+                      {totalHistoryPages > 1 && (
+                        <div className="flex items-center space-x-1">
+                          <button
+                            type="button"
+                            onClick={() => setHistoryCurrentPage(p => Math.max(1, p - 1))}
+                            disabled={historyCurrentPage === 1}
+                            className="p-1.5 rounded-lg border border-border bg-card hover:bg-muted disabled:opacity-40 disabled:pointer-events-none text-muted-foreground hover:text-foreground cursor-pointer"
+                            title="Previous Page"
+                          >
+                            <ChevronLeft className="w-4 h-4" />
+                          </button>
+
+                          {Array.from({ length: totalHistoryPages }).map((_, idx) => {
+                            const pageNum = idx + 1;
+                            if (
+                              pageNum === 1 || 
+                              pageNum === totalHistoryPages || 
+                              (pageNum >= historyCurrentPage - 1 && pageNum <= historyCurrentPage + 1)
+                            ) {
+                              return (
+                                <button
+                                  key={pageNum}
+                                  type="button"
+                                  onClick={() => setHistoryCurrentPage(pageNum)}
+                                  className={cn(
+                                    "w-7 h-7 rounded-lg text-xs font-semibold flex items-center justify-center transition-colors cursor-pointer",
+                                    historyCurrentPage === pageNum
+                                      ? "bg-violet text-white shadow-2xs"
+                                      : "border border-border bg-card hover:bg-muted text-muted-foreground hover:text-foreground"
+                                  )}
+                                >
+                                  {pageNum}
+                                </button>
+                              );
+                            } else if (
+                              (pageNum === historyCurrentPage - 2 && pageNum > 1) ||
+                              (pageNum === historyCurrentPage + 2 && pageNum < totalHistoryPages)
+                            ) {
+                              return <span key={pageNum} className="text-muted-foreground text-xs px-0.5">...</span>;
+                            }
+                            return null;
+                          })}
+
+                          <button
+                            type="button"
+                            onClick={() => setHistoryCurrentPage(p => Math.min(totalHistoryPages, p + 1))}
+                            disabled={historyCurrentPage === totalHistoryPages}
+                            className="p-1.5 rounded-lg border border-border bg-card hover:bg-muted disabled:opacity-40 disabled:pointer-events-none text-muted-foreground hover:text-foreground cursor-pointer"
+                            title="Next Page"
+                          >
+                            <ChevronRight className="w-4 h-4" />
+                          </button>
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
