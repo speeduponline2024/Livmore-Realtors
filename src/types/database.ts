@@ -75,6 +75,7 @@ export interface CrmStage {
   slug: string;
   color: string;
   position: number;
+  description?: string | null;
   created_at: string;
 }
 

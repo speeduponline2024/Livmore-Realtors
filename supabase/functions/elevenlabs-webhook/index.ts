@@ -463,8 +463,71 @@ Deno.serve(async (req: Request) => {
               .order("position", { ascending: true });
 
             const stageList = allStages || [];
+
+            const stageAliasMap: Record<string, string> = {
+              "new": "new",
+              "new-lead": "new",
+              "new_lead": "new",
+              "engaged": "engaged",
+              "contacted": "engaged",
+              "qualified": "qualified",
+              "requirement-identified": "qualified",
+              "requirement_identified": "qualified",
+              "requirements": "qualified",
+              "call-scheduled": "call_scheduled",
+              "call_scheduled": "call_scheduled",
+              "call-booked": "call_scheduled",
+              "call_booked": "call_scheduled",
+              "call-completed": "call_completed",
+              "call_completed": "call_completed",
+              "call-done": "call_completed",
+              "call_done": "call_completed",
+              "visit-scheduled": "visit_scheduled",
+              "visit_scheduled": "visit_scheduled",
+              "site-visit-scheduled": "visit_scheduled",
+              "site_visit_scheduled": "visit_scheduled",
+              "visit-completed": "visit_completed",
+              "visit_completed": "visit_completed",
+              "site-visit-completed": "visit_completed",
+              "site_visit_completed": "visit_completed",
+              "negotiation": "negotiation",
+              "negotiation-decision": "negotiation",
+              "negotiation_decision": "negotiation",
+              "decision": "negotiation",
+              "hot": "hot",
+              "hot-lead": "hot",
+              "hot_lead": "hot",
+              "converted": "converted",
+              "converted-booked": "converted",
+              "converted_booked": "converted",
+              "booked": "converted",
+              "closed-won": "converted",
+              "closed_won": "converted",
+              "follow-up": "follow_up",
+              "follow_up": "follow_up",
+              "in-follow-up": "follow_up",
+              "in_follow_up": "follow_up",
+              "nurture": "follow_up",
+              "dormant": "dormant",
+              "inactive": "dormant",
+              "lost": "lost",
+              "lost-not-interested": "lost",
+              "lost_not_interested": "lost",
+              "not-interested": "lost",
+              "not_interested": "lost",
+            };
+
+            const canonicalSlug = stageAliasMap[slugified] || stageAliasMap[cleanStg.toLowerCase().replace(/\s+/g, "-")] || stageAliasMap[normAlpha];
+
             let matchedStage =
-              stageList.find((s: any) => s.slug?.toLowerCase() === slugified) ||
+              (canonicalSlug
+                ? stageList.find(
+                    (s: any) =>
+                      s.slug?.toLowerCase() === canonicalSlug ||
+                      s.slug?.toLowerCase().replace(/[\s_-]+/g, "") === canonicalSlug.replace(/[\s_-]+/g, "")
+                  )
+                : null) ||
+              stageList.find((s: any) => s.slug?.toLowerCase() === slugified || s.slug?.toLowerCase().replace(/_/g, "-") === slugified) ||
               stageList.find((s: any) => s.name?.toLowerCase() === lowerStg) ||
               stageList.find((s: any) => s.name?.toLowerCase().replace(/[^a-z0-9]/g, "") === normAlpha) ||
               (normAlpha.length >= 4

@@ -486,7 +486,7 @@ export const CrmKanban: React.FC<CrmKanbanProps> = ({
                     ? "bg-primary/20 text-primary border-primary font-semibold ring-1 ring-primary"
                     : "bg-card/60 text-muted-foreground border-border hover:border-primary/50 hover:text-foreground"
                 )}
-                title={`Filter by ${stage.name}`}
+                title={stage.description ? `${stage.name} — ${stage.description}` : `Filter by ${stage.name}`}
               >
                 <span
                   className="w-2 h-2 rounded-full shrink-0 shadow-2xs"
@@ -538,19 +538,26 @@ export const CrmKanban: React.FC<CrmKanbanProps> = ({
                   )}
                 >
                   {/* Stage Header */}
-                  <div className="flex items-center justify-between px-2 py-1.5 mb-2">
-                    <div className="flex items-center space-x-2">
-                      <span
-                        className="w-2.5 h-2.5 rounded-full shrink-0 shadow-2xs"
-                        style={{ backgroundColor: stageStyle.dot }}
-                      />
-                      <h3 className="text-xs font-medium text-foreground tracking-wide">
-                        {stage.name}
-                      </h3>
+                  <div className="px-2 py-1.5 mb-2 group/header">
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center space-x-2 min-w-0">
+                        <span
+                          className="w-2.5 h-2.5 rounded-full shrink-0 shadow-2xs"
+                          style={{ backgroundColor: stageStyle.dot }}
+                        />
+                        <h3 className="text-xs font-semibold text-foreground tracking-wide truncate" title={stage.name}>
+                          {stage.name}
+                        </h3>
+                      </div>
+                      <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-semibold text-muted-foreground tabular-nums border border-border shrink-0 ml-1.5">
+                        {stageLeads.length}
+                      </span>
                     </div>
-                    <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-semibold text-muted-foreground tabular-nums border border-border">
-                      {stageLeads.length}
-                    </span>
+                    {stage.description && (
+                      <p className="mt-1 text-[11px] text-muted-foreground line-clamp-2 leading-relaxed" title={stage.description}>
+                        {stage.description}
+                      </p>
+                    )}
                   </div>
 
                   {/* Cards Container */}

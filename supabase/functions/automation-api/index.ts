@@ -271,8 +271,79 @@ Deno.serve(async (req: Request) => {
 
     const stageList = allStages || [];
 
+    // Canonical alias normalization for standard Real Estate pipeline stages
+    const stageAliasMap: Record<string, string> = {
+      "new": "new",
+      "new-lead": "new",
+      "new_lead": "new",
+      "engaged": "engaged",
+      "contacted": "engaged",
+      "qualified": "qualified",
+      "requirement-identified": "qualified",
+      "requirement_identified": "qualified",
+      "requirements": "qualified",
+      "call-scheduled": "call_scheduled",
+      "call_scheduled": "call_scheduled",
+      "call-booked": "call_scheduled",
+      "call_booked": "call_scheduled",
+      "consultation-call-scheduled": "call_scheduled",
+      "call-completed": "call_completed",
+      "call_completed": "call_completed",
+      "call-done": "call_completed",
+      "call_done": "call_completed",
+      "visit-scheduled": "visit_scheduled",
+      "visit_scheduled": "visit_scheduled",
+      "site-visit-scheduled": "visit_scheduled",
+      "site_visit_scheduled": "visit_scheduled",
+      "site-visit-booked": "visit_scheduled",
+      "visit-completed": "visit_completed",
+      "visit_completed": "visit_completed",
+      "site-visit-completed": "visit_completed",
+      "site_visit_completed": "visit_completed",
+      "site-visit-done": "visit_completed",
+      "negotiation": "negotiation",
+      "negotiation-decision": "negotiation",
+      "negotiation_decision": "negotiation",
+      "decision": "negotiation",
+      "hot": "hot",
+      "hot-lead": "hot",
+      "hot_lead": "hot",
+      "converted": "converted",
+      "converted-booked": "converted",
+      "converted_booked": "converted",
+      "booked": "converted",
+      "closed-won": "converted",
+      "closed_won": "converted",
+      "follow-up": "follow_up",
+      "follow_up": "follow_up",
+      "in-follow-up": "follow_up",
+      "in_follow_up": "follow_up",
+      "nurture": "follow_up",
+      "dormant": "dormant",
+      "inactive": "dormant",
+      "lost": "lost",
+      "lost-not-interested": "lost",
+      "lost_not_interested": "lost",
+      "not-interested": "lost",
+      "not_interested": "lost",
+      "closed-lost": "lost",
+      "closed_lost": "lost",
+    };
+
+    const canonicalSlug = stageAliasMap[slugified] || stageAliasMap[clean.toLowerCase().replace(/\s+/g, "-")] || stageAliasMap[normAlpha];
+
+    // 0. Canonical alias match against database slug or name
+    if (canonicalSlug) {
+      const aliasMatch = stageList.find(
+        (s: any) =>
+          s.slug?.toLowerCase() === canonicalSlug ||
+          s.slug?.toLowerCase().replace(/[\s_-]+/g, "") === canonicalSlug.replace(/[\s_-]+/g, "")
+      );
+      if (aliasMatch) return aliasMatch;
+    }
+
     // 1. Exact slug match
-    let matched = stageList.find((s: any) => s.slug?.toLowerCase() === slugified);
+    let matched = stageList.find((s: any) => s.slug?.toLowerCase() === slugified || s.slug?.toLowerCase().replace(/_/g, "-") === slugified);
     if (matched) return matched;
 
     // 2. Exact name match (case-insensitive)
