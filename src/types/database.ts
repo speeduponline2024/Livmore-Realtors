@@ -31,6 +31,7 @@ export interface Contact {
   name: string | null;
   profile_picture_url: string | null;
   last_message_at: string;
+  custom_variables?: Record<string, any>;
   created_at: string;
 }
 

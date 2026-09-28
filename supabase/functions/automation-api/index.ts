@@ -1704,7 +1704,7 @@ Deno.serve(async (req: Request) => {
       let calls: any[] = [];
       let callQuery = supabase
         .from("call_logs")
-        .select("id, status, duration_seconds, summary, created_at")
+        .select("id, status, duration_seconds, summary, analysis, created_at, call_started_at, call_ended_at")
         .order("created_at", { ascending: true });
 
       if (lead?.id && contact?.id) {
@@ -1722,9 +1722,10 @@ Deno.serve(async (req: Request) => {
 
       const callHistory = calls.length > 0
         ? calls.map((c: any, idx: number) => {
-            let dateStr = c.created_at;
+            let dateStr = c.call_started_at || c.created_at;
             try {
-              dateStr = new Date(c.created_at).toLocaleString("en-IN", {
+              dateStr = new Date(dateStr).toLocaleString("en-IN", {
+                timeZone: "Asia/Kolkata",
                 month: "short",
                 day: "numeric",
                 year: "numeric",
@@ -1735,7 +1736,17 @@ Deno.serve(async (req: Request) => {
             } catch {}
             const duration = c.duration_seconds != null ? `${c.duration_seconds}s` : "0s";
             const status = c.status || "completed";
-            const summaryText = c.summary?.trim() || (status === "failed" ? "Call failed or was not answered by customer." : "Call completed with no summary available.");
+            const failureReason = c.analysis?.error || c.analysis?.failure_reason || c.analysis?.error_details || c.analysis?.call_error;
+            let summaryText = c.summary?.trim();
+            if (!summaryText) {
+              if (status === "failed") {
+                summaryText = failureReason ? `Call failed: ${failureReason}` : "Call failed or was not answered by customer.";
+              } else {
+                summaryText = "Call completed with no summary available.";
+              }
+            } else if (status === "failed" && failureReason && !summaryText.includes(String(failureReason))) {
+              summaryText = `${summaryText} (Diagnostic: ${failureReason})`;
+            }
             return `Call ${idx + 1} (${dateStr}): Status: ${status} | Duration: ${duration}\nSummary: ${summaryText}`;
           }).join("\n\n")
         : "No call history recorded yet.";
@@ -1816,8 +1827,12 @@ Deno.serve(async (req: Request) => {
       const preferredCallTime = lead?.preferred_call_time || customVars.call_preferred_time || customVars.preferred_call_time || null;
       const siteVisitTime = customVars.site_visit_time || customVars.site_visit_datetime || null;
       const latestCall = calls.length > 0 ? calls[calls.length - 1] : null;
+      const latestCallFailure = latestCall?.analysis?.error || latestCall?.analysis?.failure_reason;
       const resolvedCallStatus = params.call_status || latestCall?.status || lead?.call_status || null;
-      const resolvedCallSummary = params.call_summary || latestCall?.summary || null;
+      let resolvedCallSummary = params.call_summary || latestCall?.summary || null;
+      if (resolvedCallStatus === "failed" && !resolvedCallSummary && latestCallFailure) {
+        resolvedCallSummary = `Call failed: ${latestCallFailure}`;
+      }
       const condition = params.trigger_condition || "24h_inactivity";
 
       const followupPayload = {
@@ -1837,6 +1852,7 @@ Deno.serve(async (req: Request) => {
         conversation_history: conversationHistory,
         call_history: callHistory,
         previous_followups: previousFollowupsStr,
+        previous_followup_history: rawFollowups,
         trigger: {
           condition: condition,
           description: params.trigger_description || (
@@ -1925,6 +1941,299 @@ Deno.serve(async (req: Request) => {
       };
     }
 
+    // Reusable Helper: Dispatch Due 24h Inactivity Follow-ups Automatically
+    async function dispatchDueFollowups(params: {
+      webhook_url?: string;
+      force?: boolean;
+    }) {
+      const isPlaceholderUrl = (u?: string | null) =>
+        !u || !u.trim() || !u.trim().startsWith("http") || u.includes("webhook.n8n.cloud/webhook/livmore-followup-ai-agent");
+
+      // Persist webhook_url into automation_settings.followup_webhook_url if passed and not placeholder
+      if (!isPlaceholderUrl(params.webhook_url) && autoSettings?.id) {
+        const cleanUrl = params.webhook_url!.trim();
+        if (autoSettings.followup_webhook_url !== cleanUrl) {
+          await supabase
+            .from("automation_settings")
+            .update({ followup_webhook_url: cleanUrl, updated_at: new Date().toISOString() })
+            .eq("id", autoSettings.id);
+          autoSettings.followup_webhook_url = cleanUrl;
+        }
+      }
+
+      const targetWebhookUrl = !isPlaceholderUrl(params.webhook_url)
+        ? params.webhook_url!.trim()
+        : !isPlaceholderUrl(autoSettings?.followup_webhook_url)
+        ? autoSettings.followup_webhook_url.trim()
+        : null;
+
+      const isEnabled = autoSettings?.is_followup_enabled ?? true;
+      if (!isEnabled && !params.force) {
+        return {
+          success: false,
+          message: "Automated follow-up is disabled in automation settings.",
+          dispatched_count: 0,
+          dispatched: [],
+          skipped: [],
+        };
+      }
+
+      const inactivityHours = Number(autoSettings?.followup_inactivity_hours) || 24;
+      const inactivityMs = inactivityHours * 60 * 60 * 1000;
+      const now = Date.now();
+
+      // Fetch active leads
+      const { data: leads, error: leadsErr } = await supabase
+        .from("crm_leads")
+        .select(`
+          id,
+          title,
+          budget,
+          configuration,
+          preferred_location,
+          preferred_call_time,
+          call_status,
+          custom_variables,
+          created_at,
+          contact_id,
+          stage_id,
+          contact:contacts(id, name, phone_number, last_message_at),
+          stage:crm_stages(id, name, slug)
+        `)
+        .order("created_at", { ascending: false });
+
+      if (leadsErr || !leads) {
+        return {
+          success: false,
+          error: leadsErr?.message || "Failed to load leads for follow-up dispatch",
+          dispatched_count: 0,
+          dispatched: [],
+        };
+      }
+
+      const dispatched: any[] = [];
+      const skipped: any[] = [];
+
+      for (const lead of leads) {
+        const stageSlug = (lead.stage?.slug || "").toLowerCase();
+        const stageName = (lead.stage?.name || "").toLowerCase();
+
+        // 1. Skip terminal/dormant/lost/converted stages
+        if (
+          stageSlug === "dormant" ||
+          stageSlug === "lost" ||
+          stageSlug === "closed-won" ||
+          stageSlug === "converted" ||
+          stageName.includes("dormant") ||
+          stageName.includes("lost") ||
+          stageName.includes("converted")
+        ) {
+          continue;
+        }
+
+        const customVars = lead.custom_variables || {};
+
+        // 2. Opt-out check: Skip if user turned off 24h follow-up for this lead/number
+        if (
+          customVars.disable_followup === true ||
+          customVars.disable_inactivity_followup === true
+        ) {
+          skipped.push({
+            lead_id: lead.id,
+            phone: lead.contact?.phone_number,
+            reason: "Follow-up disabled for this lead/number",
+          });
+          continue;
+        }
+
+        // 3. Skip if there is an active future scheduled call
+        const futureCallTime = lead.preferred_call_time || customVars.call_preferred_time || customVars.preferred_call_time;
+        if (futureCallTime) {
+          const fTime = new Date(futureCallTime).getTime();
+          if (!isNaN(fTime) && fTime > now) {
+            skipped.push({
+              lead_id: lead.id,
+              phone: lead.contact?.phone_number,
+              reason: `Active future scheduled call at ${futureCallTime}`,
+            });
+            continue;
+          }
+        }
+
+        // 4. Calculate latest activity timestamp across all communications:
+        // a) Lead created_at
+        let latestMs = lead.created_at ? new Date(lead.created_at).getTime() : 0;
+        let latestSource = "lead_created";
+
+        // b) Contact last_message_at
+        if (lead.contact?.last_message_at) {
+          const msgMs = new Date(lead.contact.last_message_at).getTime();
+          if (!isNaN(msgMs) && msgMs > latestMs) {
+            latestMs = msgMs;
+            latestSource = "whatsapp_message";
+          }
+        }
+
+        // c) Latest message in messages table
+        if (lead.contact?.id) {
+          const { data: latestMsg } = await supabase
+            .from("messages")
+            .select("created_at")
+            .eq("contact_id", lead.contact.id)
+            .order("created_at", { ascending: false })
+            .limit(1)
+            .maybeSingle();
+          if (latestMsg?.created_at) {
+            const mMs = new Date(latestMsg.created_at).getTime();
+            if (!isNaN(mMs) && mMs > latestMs) {
+              latestMs = mMs;
+              latestSource = "whatsapp_message";
+            }
+          }
+        }
+
+        // d) Latest call in call_logs
+        const cleanPhone = lead.contact?.phone_number ? String(lead.contact.phone_number).replace(/\D/g, "") : "";
+        const last10 = cleanPhone.slice(-10);
+        let callLogQuery = supabase
+          .from("call_logs")
+          .select("created_at, call_started_at, call_ended_at, status")
+          .order("created_at", { ascending: false })
+          .limit(1);
+
+        if (lead.id && lead.contact?.id) {
+          callLogQuery = callLogQuery.or(`lead_id.eq.${lead.id},contact_id.eq.${lead.contact.id},to_number.ilike.%${last10}%`);
+        } else if (lead.id) {
+          callLogQuery = callLogQuery.eq("lead_id", lead.id);
+        } else if (last10) {
+          callLogQuery = callLogQuery.ilike("to_number", `%${last10}%`);
+        }
+
+        const { data: callLogs } = await callLogQuery;
+        if (callLogs && callLogs.length > 0) {
+          const c = callLogs[0];
+          const callTime = c.call_ended_at || c.call_started_at || c.created_at;
+          if (callTime) {
+            const cMs = new Date(callTime).getTime();
+            if (!isNaN(cMs) && cMs > latestMs) {
+              latestMs = cMs;
+              latestSource = `call (${c.status || "ended"})`;
+            }
+          }
+        }
+
+        // e) Check previous follow-up actions recorded in lead.custom_variables.followup_history
+        if (Array.isArray(customVars.followup_history) && customVars.followup_history.length > 0) {
+          for (const f of customVars.followup_history) {
+            if (f.timestamp) {
+              const fMs = new Date(f.timestamp).getTime();
+              if (!isNaN(fMs) && fMs > latestMs) {
+                latestMs = fMs;
+                latestSource = `followup_action (${f.follow_up_type || "action"})`;
+              }
+            }
+          }
+        }
+
+        if (latestMs === 0) continue;
+
+        const elapsedMs = now - latestMs;
+        const hoursInactive = Math.floor(elapsedMs / (3600 * 1000));
+        const latestIso = new Date(latestMs).toISOString();
+
+        if (elapsedMs < inactivityMs) {
+          skipped.push({
+            lead_id: lead.id,
+            phone: lead.contact?.phone_number,
+            hours_inactive: hoursInactive,
+            latest_source: latestSource,
+            latest_activity: latestIso,
+            reason: `Only ${hoursInactive}h inactive (< ${inactivityHours}h threshold) [latest: ${latestSource} at ${latestIso}]`,
+          });
+          continue;
+        }
+
+        // 5. Strict Idempotency Check:
+        // Do not trigger repeatedly for the same inactivity window!
+        const lastAnchor = customVars.last_inactivity_followup_anchor;
+        const lastDispatchedAt = customVars.last_inactivity_followup_at;
+
+        if (lastAnchor === latestIso) {
+          skipped.push({
+            lead_id: lead.id,
+            phone: lead.contact?.phone_number,
+            hours_inactive: hoursInactive,
+            reason: `Already dispatched for inactivity anchor ${latestIso}`,
+          });
+          continue;
+        }
+
+        if (lastDispatchedAt) {
+          const dispatchedMs = new Date(lastDispatchedAt).getTime();
+          if (dispatchedMs >= latestMs) {
+            skipped.push({
+              lead_id: lead.id,
+              phone: lead.contact?.phone_number,
+              hours_inactive: hoursInactive,
+              reason: `Already dispatched at ${lastDispatchedAt} after latest activity (${latestIso})`,
+            });
+            continue;
+          }
+        }
+
+        // 6. Lead is due for 24h inactivity follow-up!
+        const updatedCustomVars = {
+          ...customVars,
+          last_inactivity_followup_anchor: latestIso,
+          last_inactivity_followup_at: new Date().toISOString(),
+          last_inactivity_hours_inactive: hoursInactive,
+        };
+
+        await supabase
+          .from("crm_leads")
+          .update({
+            custom_variables: updatedCustomVars,
+            updated_at: new Date().toISOString(),
+          })
+          .eq("id", lead.id);
+
+        // Record internal CRM note for visibility
+        await supabase.from("crm_notes").insert({
+          lead_id: lead.id,
+          author_name: "Follow-up Automation Engine",
+          content: `[24h Inactivity Follow-up Dispatched]\nInactivity reached ${hoursInactive}h (latest activity: ${latestSource} at ${latestIso}). Dispatched to Follow-up AI Agent.`,
+        });
+
+        // 7. Dispatch Follow-up Webhook to n8n AI Agent
+        const webhookRes = await executeFollowupAgentWebhook({
+          phone_number: lead.contact?.phone_number || cleanPhone,
+          lead_id: lead.id,
+          webhook_url: targetWebhookUrl || undefined,
+          trigger_condition: "24h_inactivity",
+          trigger_description: `Follow-up triggered automatically: ${hoursInactive} hours of inactivity across all communication (latest: ${latestSource})`,
+        });
+
+        dispatched.push({
+          lead_id: lead.id,
+          phone: lead.contact?.phone_number || cleanPhone,
+          contact_name: lead.contact?.name,
+          hours_inactive: hoursInactive,
+          latest_activity: latestIso,
+          latest_source: latestSource,
+          webhook_status: webhookRes.webhook_status,
+          webhook_dispatched: webhookRes.webhook_dispatched,
+          webhook_error: webhookRes.webhook_error,
+        });
+      }
+
+      return {
+        success: true,
+        dispatched_count: dispatched.length,
+        dispatched,
+        skipped,
+      };
+    }
+
     // Action 4B: Trigger Smart Follow-up Webhook to n8n AI Agent
     if (action === "trigger_followup_webhook" || action === "dispatch_followup") {
       const phone_number = body.phone_number || body.phone || body.mobile || body.mobile_number || headerPhone;
@@ -1957,6 +2266,65 @@ Deno.serve(async (req: Request) => {
       }
 
       return new Response(JSON.stringify(result), {
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
+    // Action 4B-2: Dispatch Due 24h Inactivity Follow-ups Automatically (Can be triggered by cron / n8n / dashboard)
+    if (action === "dispatch_due_followups" || action === "dispatch_inactivity_followups") {
+      const force = body.force ?? false;
+      const result = await dispatchDueFollowups({
+        webhook_url: body.followup_webhook_url || body.webhook_url,
+        force,
+      });
+      return new Response(JSON.stringify(result), {
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
+    // Action 4B-3: Toggle 24h Auto Follow-up for a Specific Lead / Phone Number
+    if (action === "toggle_lead_followup" || action === "set_followup_status") {
+      const lead_id = body.lead_id;
+      const phone_number = body.phone_number || body.phone || body.mobile || headerPhone;
+      const disable_followup = body.disable_followup ?? body.disabled ?? false;
+
+      let targetLead: any = null;
+      if (lead_id) {
+        const { data } = await supabase.from("crm_leads").select("*").eq("id", lead_id).maybeSingle();
+        targetLead = data;
+      }
+      if (!targetLead && phone_number) {
+        const cleanPhone = String(phone_number).replace(/\D/g, "");
+        const last10 = cleanPhone.slice(-10);
+        const { data: c } = await supabase.from("contacts").select("id").or(`phone_number.eq.${cleanPhone},phone_number.ilike.%${last10}%`).maybeSingle();
+        if (c?.id) {
+          const { data: l } = await supabase.from("crm_leads").select("*").eq("contact_id", c.id).maybeSingle();
+          targetLead = l;
+        }
+      }
+
+      if (targetLead) {
+        const updatedVars = {
+          ...(targetLead.custom_variables || {}),
+          disable_followup: Boolean(disable_followup),
+        };
+        await supabase.from("crm_leads").update({
+          custom_variables: updatedVars,
+          updated_at: new Date().toISOString(),
+        }).eq("id", targetLead.id);
+
+        return new Response(JSON.stringify({
+          success: true,
+          lead_id: targetLead.id,
+          disable_followup: Boolean(disable_followup),
+          message: `24h Automated Follow-up ${disable_followup ? "disabled" : "enabled"} for this lead.`,
+        }), {
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      return new Response(JSON.stringify({ error: "Lead or contact not found" }), {
+        status: 404,
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
     }
@@ -3352,6 +3720,12 @@ Be strictly factual, unambiguous, and concise (max 3-4 sentences).`,
         autoSettings.followup_webhook_url = body.followup_webhook_url.trim();
       }
 
+      // Automatically Dispatch Due 24h Inactivity Follow-ups across all active leads
+      const followupDispatchResult = await dispatchDueFollowups({
+        webhook_url: body.followup_webhook_url,
+        force,
+      });
+
       const { data: elSettings } = await supabase
         .from("elevenlabs_settings")
         .select("*")
@@ -3430,10 +3804,11 @@ Be strictly factual, unambiguous, and concise (max 3-4 sentences).`,
 
       if (!elSettings?.is_auto_calling_enabled && !force) {
         return new Response(JSON.stringify({ 
-          success: false, 
-          message: "Auto-calling is disabled in settings. Enable auto-calling or pass force: true.",
-          dispatched_count: 0,
+          success: true, 
+          message: "Auto-calling is disabled in settings. 24h follow-ups checked and dispatched.",
+          dispatched_calls_count: 0,
           reconciled_stale_calls: (staleCalls || []).length,
+          followup_dispatch: followupDispatchResult,
         }), {
           headers: { ...corsHeaders, "Content-Type": "application/json" },
         });
@@ -3441,11 +3816,13 @@ Be strictly factual, unambiguous, and concise (max 3-4 sentences).`,
 
       if (!elSettings?.api_key || !elSettings?.agent_id || !elSettings?.agent_phone_number_id) {
         return new Response(JSON.stringify({ 
-          success: false, 
+          success: true, 
           error: "ElevenLabs credentials not configured. Cannot dispatch scheduled calls.",
-          dispatched_count: 0
+          dispatched_calls_count: 0,
+          reconciled_stale_calls: (staleCalls || []).length,
+          followup_dispatch: followupDispatchResult,
         }), {
-          status: 400,
+          status: 200,
           headers: { ...corsHeaders, "Content-Type": "application/json" },
         });
       }
@@ -3507,6 +3884,7 @@ Be strictly factual, unambiguous, and concise (max 3-4 sentences).`,
         dispatched_count: dispatchResults.filter(r => r.success).length,
         failed_count: dispatchResults.filter(r => !r.success).length,
         reconciled_stale_calls: (staleCalls || []).length,
+        followup_dispatch: followupDispatchResult,
         results: dispatchResults,
       }), {
         headers: { ...corsHeaders, "Content-Type": "application/json" },
@@ -3807,6 +4185,19 @@ Be strictly factual, unambiguous, and concise (max 3-4 sentences).`,
           leadUpdates.custom_variables = { ...(curLead?.custom_variables || {}), ...extractedDataPoints };
         }
         await supabase.from("crm_leads").update(leadUpdates).eq("id", updatedLog.lead_id);
+      }
+
+      // Automatically trigger Follow-up Agent Webhook if not already triggered for this call
+      if (updatedLog?.id && updatedLog?.analysis?.followup_webhook_triggered !== true) {
+        await executeFollowupAgentWebhook({
+          lead_id: updatedLog.lead_id || undefined,
+          phone_number: updatedLog.to_number || undefined,
+          call_log_id: updatedLog.id,
+          trigger_condition: "after_call_finished",
+          call_status: status,
+          call_summary: summary,
+          call_duration: durationSecs,
+        });
       }
 
       return new Response(JSON.stringify({ success: true, log: updatedLog, extracted: extractedDataPoints }), {

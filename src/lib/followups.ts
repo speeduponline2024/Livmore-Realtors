@@ -17,6 +17,7 @@ export interface FollowupCandidate {
   is_due: boolean;
   remaining_text: string;
   hours_inactive: number;
+  is_followup_disabled?: boolean;
 }
 
 export interface FollowupActionRecord {
@@ -253,6 +254,13 @@ export function computeFollowupCandidates(
       continue;
     }
 
+    const customVars = (lead.custom_variables || {}) as Record<string, any>;
+    const isFollowupDisabled = Boolean(
+      customVars.disable_followup === true ||
+      customVars.disable_inactivity_followup === true ||
+      lead.contact?.custom_variables?.disable_followup === true
+    );
+
     const latest = getLeadLatestActivity(lead);
     const anchorMs = new Date(latest.timestamp).getTime();
     if (isNaN(anchorMs)) continue;
@@ -263,7 +271,9 @@ export function computeFollowupCandidates(
     const totalInactiveHours = Math.floor((now - anchorMs) / (3600 * 1000));
 
     let remainingText = 'Due now';
-    if (!isDue) {
+    if (isFollowupDisabled) {
+      remainingText = '24h Auto Disabled';
+    } else if (!isDue) {
       const hoursRemaining = Math.max(1, Math.ceil(diffMs / (3600 * 1000)));
       if (hoursRemaining < 24) {
         remainingText = `In ${hoursRemaining} ${hoursRemaining === 1 ? 'hour' : 'hours'}`;
@@ -290,6 +300,7 @@ export function computeFollowupCandidates(
       is_due: isDue,
       remaining_text: remainingText,
       hours_inactive: Math.max(0, totalInactiveHours),
+      is_followup_disabled: isFollowupDisabled,
     });
   }
 
@@ -365,7 +376,17 @@ export function formatUnifiedCalls(calls: CallLog[]): string {
 
       const duration = c.duration_seconds != null ? `${c.duration_seconds}s` : '0s';
       const status = c.status || 'completed';
-      const summary = c.summary?.trim() || 'Call completed with no summary available.';
+      const failureReason = (c as any).analysis?.error || (c as any).analysis?.failure_reason || (c as any).analysis?.error_details || (c as any).analysis?.call_error;
+      let summary = c.summary?.trim();
+      if (!summary) {
+        if (status === 'failed') {
+          summary = failureReason ? `Call failed: ${failureReason}` : 'Call failed or was not answered by customer.';
+        } else {
+          summary = 'Call completed with no summary available.';
+        }
+      } else if (status === 'failed' && failureReason && !summary.includes(String(failureReason))) {
+        summary = `${summary} (Diagnostic: ${failureReason})`;
+      }
       return `Call ${idx + 1} (${dateStr}): Status: ${status} | Duration: ${duration}\nSummary: ${summary}`;
     })
     .join('\n\n');
@@ -477,6 +498,7 @@ export interface UnifiedFollowupPayload {
   conversation_history: string;
   call_history: string;
   previous_followups: string;
+  previous_followup_history?: any[];
   trigger: {
     condition: string;
     description: string;
@@ -514,6 +536,7 @@ export function buildUnifiedFollowupPayload(params: {
   const cleanPhone = String(params.phone_number).replace(/\D/g, '');
   const customVars = params.custom_variables || {};
   const leadSource = params.source || customVars.source || customVars.lead_source || 'WhatsApp Inbound';
+  const rawFollowupHistory = Array.isArray(customVars.followup_history) ? customVars.followup_history : [];
 
   return {
     event: 'followup_trigger_due',
@@ -529,6 +552,7 @@ export function buildUnifiedFollowupPayload(params: {
     conversation_history: params.conversation_history,
     call_history: params.call_history,
     previous_followups: params.previous_followups,
+    previous_followup_history: rawFollowupHistory,
     trigger: {
       condition: '24h_inactivity',
       description: params.trigger_description || 'Follow-up triggered: 24 hours of inactivity across all communication',
@@ -547,4 +571,38 @@ export function buildUnifiedFollowupPayload(params: {
     },
     custom_variables: customVars,
   };
+}
+
+// Toggle 24-Hour Automated Follow-up for a specific lead / number
+export async function toggleLeadFollowupStatus(
+  supabase: any,
+  leadId: string,
+  disable: boolean
+): Promise<{ success: boolean; error?: string }> {
+  try {
+    const { data: lead } = await supabase
+      .from('crm_leads')
+      .select('custom_variables')
+      .eq('id', leadId)
+      .maybeSingle();
+
+    const updatedVars = {
+      ...(lead?.custom_variables || {}),
+      disable_followup: disable,
+    };
+
+    const { error } = await supabase
+      .from('crm_leads')
+      .update({
+        custom_variables: updatedVars,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', leadId);
+
+    if (error) throw error;
+    return { success: true };
+  } catch (err: any) {
+    console.error('Error toggling lead followup status:', err);
+    return { success: false, error: err.message };
+  }
 }

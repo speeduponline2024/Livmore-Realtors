@@ -30,7 +30,9 @@ import {
   AlertCircle,
   FileText,
   ChevronLeft,
-  ChevronRight
+  ChevronRight,
+  Power,
+  Ban
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { cn, formatPhoneNumber } from '@/lib/utils';
@@ -50,6 +52,7 @@ import {
   formatUnifiedCalls,
   formatUnifiedPreviousFollowups,
   buildUnifiedFollowupPayload,
+  toggleLeadFollowupStatus,
   type FollowupSettings,
   type FollowupCandidate,
   type FollowupActionRecord,
@@ -82,10 +85,11 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
   const [copiedActionPayload, setCopiedActionPayload] = useState(false);
 
   // Filters & Pagination for Automated Re-engagement
-  const [candidateFilter, setCandidateFilter] = useState<'all' | 'due' | 'upcoming'>('all');
+  const [candidateFilter, setCandidateFilter] = useState<'all' | 'due' | 'upcoming' | 'disabled'>('all');
   const [candidateSearch, setCandidateSearch] = useState('');
   const [candidatesCurrentPage, setCandidatesCurrentPage] = useState(1);
   const CANDIDATES_PER_PAGE = 9;
+  const [isTogglingFollowupId, setIsTogglingFollowupId] = useState<string | null>(null);
 
   const [historyFilter, setHistoryFilter] = useState<'all' | 'template' | 'call' | 'none'>('all');
   const [historySearch, setHistorySearch] = useState('');
@@ -231,8 +235,9 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
   // Filtered Upcoming Candidates
   const filteredCandidates = useMemo(() => {
     return candidates.filter(c => {
-      if (candidateFilter === 'due' && !c.is_due) return false;
-      if (candidateFilter === 'upcoming' && c.is_due) return false;
+      if (candidateFilter === 'due' && (!c.is_due || c.is_followup_disabled)) return false;
+      if (candidateFilter === 'upcoming' && (c.is_due || c.is_followup_disabled)) return false;
+      if (candidateFilter === 'disabled' && !c.is_followup_disabled) return false;
       if (candidateSearch.trim()) {
         const q = candidateSearch.toLowerCase();
         const matchName = c.contact_name.toLowerCase().includes(q);
@@ -290,7 +295,8 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
   // KPI Metrics Calculation
   const metrics = useMemo(() => {
     const totalActions = actionHistory.length;
-    const dueCount = candidates.filter(c => c.is_due).length;
+    const dueCount = candidates.filter(c => c.is_due && !c.is_followup_disabled).length;
+    const disabledCount = candidates.filter(c => c.is_followup_disabled).length;
     const queueTotal = candidates.length;
     const templateActions = actionHistory.filter(a => a.follow_up_type === 'template').length;
     const callActions = actionHistory.filter(a => a.follow_up_type === 'call').length;
@@ -298,12 +304,51 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
     return {
       totalActions,
       dueCount,
+      disabledCount,
       queueTotal,
       templateActions,
       callActions,
       inactivityHours: followupSettings.inactivity_hours || 24,
     };
   }, [actionHistory, candidates, followupSettings]);
+
+  // Toggle 24-hour Automated Follow-up for a lead / phone number
+  const handleToggleFollowup = async (leadId: string, disable: boolean) => {
+    setIsTogglingFollowupId(leadId);
+    try {
+      // Optimistic update in local state
+      setLeads(prevLeads =>
+        prevLeads.map(l => {
+          if (l.id === leadId) {
+            return {
+              ...l,
+              custom_variables: {
+                ...(l.custom_variables || {}),
+                disable_followup: disable,
+              },
+            };
+          }
+          return l;
+        })
+      );
+
+      const res = await toggleLeadFollowupStatus(supabase, leadId, disable);
+      if (res.success) {
+        toastSuccess(
+          'Follow-up Updated',
+          `24-hour automated follow-up ${disable ? 'disabled' : 'enabled'} for this number.`
+        );
+      } else {
+        toastError('Update Failed', res.error || 'Could not update follow-up setting');
+        fetchData();
+      }
+    } catch {
+      toastError('Network Error', 'Could not update follow-up setting');
+      fetchData();
+    } finally {
+      setIsTogglingFollowupId(null);
+    }
+  };
 
   // Trigger Follow-up Webhook Action for Candidate (Sends unified conversation, call, and follow-up history)
   const handleTriggerCandidateWebhook = async (candidate: FollowupCandidate) => {
@@ -1168,6 +1213,7 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
                           { id: 'all' as const, label: 'All' },
                           { id: 'due' as const, label: `Due Now (${metrics.dueCount})` },
                           { id: 'upcoming' as const, label: 'Upcoming' },
+                          { id: 'disabled' as const, label: `Disabled (${metrics.disabledCount})` },
                         ].map(f => (
                           <button
                             key={f.id}
@@ -1219,17 +1265,24 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
                             <div className="space-y-2.5">
                               {/* Top Bar: Inactivity Due status */}
                               <div className="flex items-center justify-between gap-2">
-                                <span
-                                  className={cn(
-                                    "px-2.5 py-0.5 rounded-full text-[10px] font-bold border shadow-2xs inline-flex items-center gap-1",
-                                    candidate.is_due
-                                      ? "bg-amber-500/15 text-amber-500 border-amber-500/30 animate-pulse"
-                                      : "bg-muted/70 text-muted-foreground border-border"
-                                  )}
-                                >
-                                  <Clock className="w-3 h-3" />
-                                  <span>{candidate.remaining_text}</span>
-                                </span>
+                                {candidate.is_followup_disabled ? (
+                                  <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold border shadow-2xs inline-flex items-center gap-1 bg-rose-500/15 text-rose-500 border-rose-500/30">
+                                    <Ban className="w-3 h-3" />
+                                    <span>24h Auto Disabled</span>
+                                  </span>
+                                ) : (
+                                  <span
+                                    className={cn(
+                                      "px-2.5 py-0.5 rounded-full text-[10px] font-bold border shadow-2xs inline-flex items-center gap-1",
+                                      candidate.is_due
+                                        ? "bg-amber-500/15 text-amber-500 border-amber-500/30 animate-pulse"
+                                        : "bg-muted/70 text-muted-foreground border-border"
+                                    )}
+                                  >
+                                    <Clock className="w-3 h-3" />
+                                    <span>{candidate.remaining_text}</span>
+                                  </span>
+                                )}
 
                                 <span className="text-[10px] font-semibold text-muted-foreground px-2 py-0.5 rounded-md bg-muted/50 border border-border/60">
                                   {candidate.stage_name}
@@ -1286,6 +1339,28 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
                                     <ExternalLink className="w-3.5 h-3.5" />
                                   </button>
                                 )}
+
+                                {/* Per-Number 24h Follow-up Toggle */}
+                                <button
+                                  type="button"
+                                  disabled={isTogglingFollowupId === candidate.lead_id}
+                                  onClick={() => handleToggleFollowup(candidate.lead_id, !candidate.is_followup_disabled)}
+                                  className={cn(
+                                    "p-1.5 rounded-lg border text-xs font-semibold transition-all cursor-pointer inline-flex items-center gap-1",
+                                    candidate.is_followup_disabled
+                                      ? "bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-500 border-emerald-500/30"
+                                      : "bg-card/70 hover:bg-rose-500/15 text-muted-foreground hover:text-rose-500 border-border"
+                                  )}
+                                  title={candidate.is_followup_disabled ? "Turn ON 24-hour Automated Follow-up for this number" : "Turn OFF 24-hour Automated Follow-up for this number"}
+                                >
+                                  {isTogglingFollowupId === candidate.lead_id ? (
+                                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                                  ) : candidate.is_followup_disabled ? (
+                                    <Power className="w-3.5 h-3.5" />
+                                  ) : (
+                                    <Ban className="w-3.5 h-3.5" />
+                                  )}
+                                </button>
                               </div>
 
                               {/* Manual Send Data Button */}

@@ -19,7 +19,10 @@ import {
   User,
   MapPin,
   ExternalLink,
-  Zap
+  Zap,
+  Power,
+  Ban,
+  RefreshCw
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { cn, formatPhoneNumber } from '@/lib/utils';
@@ -36,7 +39,8 @@ import {
   formatUnifiedCalls, 
   formatUnifiedPreviousFollowups, 
   saveFollowupAction,
-  buildUnifiedFollowupPayload 
+  buildUnifiedFollowupPayload,
+  toggleLeadFollowupStatus
 } from '@/lib/followups';
 import type { MediaItem } from '@/components/media/MediaLibraryView';
 import type { CrmLead, CrmStage, CrmTask, CrmNote, Message, Conversation, CallLog, Contact } from '@/types/database';
@@ -86,6 +90,7 @@ export const LeadProfileModal: React.FC<LeadProfileModalProps> = ({
   // ElevenLabs call state
   const [isTriggeringCall, setIsTriggeringCall] = useState(false);
   const [isTriggeringFollowup, setIsTriggeringFollowup] = useState(false);
+  const [isToggling24hFollowup, setIsToggling24hFollowup] = useState(false);
   const [selectedCallTranscriptLog, setSelectedCallTranscriptLog] = useState<CallLog | null>(null);
 
   // WhatsApp chat state
@@ -720,6 +725,47 @@ export const LeadProfileModal: React.FC<LeadProfileModalProps> = ({
     }
   };
 
+  // Per-number 24h Auto Follow-up status check & toggle
+  const isFollowupDisabled = Boolean(
+    currentLead.custom_variables?.disable_followup === true ||
+    currentLead.custom_variables?.disable_inactivity_followup === true ||
+    currentLead.contact?.custom_variables?.disable_followup === true
+  );
+
+  const handleToggle24hFollowup = async () => {
+    if (isToggling24hFollowup) return;
+    setIsToggling24hFollowup(true);
+    const newDisabled = !isFollowupDisabled;
+    try {
+      const updatedVars = {
+        ...(currentLead.custom_variables || {}),
+        disable_followup: newDisabled,
+      };
+
+      setCurrentLead(prev => ({
+        ...prev,
+        custom_variables: updatedVars,
+      }));
+
+      const res = await toggleLeadFollowupStatus(supabase, currentLead.id, newDisabled);
+      if (res.success) {
+        toastSuccess(
+          'Follow-up Updated',
+          `24-hour automated follow-up ${newDisabled ? 'disabled' : 'enabled'} for this lead.`
+        );
+        onUpdate?.();
+      } else {
+        toastError('Failed to update', res.error || 'Could not update follow-up setting');
+        refreshLeadData();
+      }
+    } catch {
+      toastError('Network Error', 'Could not update follow-up setting');
+      refreshLeadData();
+    } finally {
+      setIsToggling24hFollowup(false);
+    }
+  };
+
   // File handlers for Lead Chat
   const handleLeadFileFromPc = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -984,6 +1030,29 @@ export const LeadProfileModal: React.FC<LeadProfileModalProps> = ({
           <div className="flex items-center space-x-3">
             {currentLead.contact?.phone_number && (
               <>
+                {/* 24h Auto Follow-up Toggle Button */}
+                <button
+                  type="button"
+                  onClick={handleToggle24hFollowup}
+                  disabled={isToggling24hFollowup}
+                  className={cn(
+                    "flex items-center space-x-1.5 px-3 py-1.5 border rounded-xl text-xs font-semibold transition-all cursor-pointer",
+                    isFollowupDisabled
+                      ? "bg-rose-500/15 hover:bg-rose-500/25 text-rose-500 border-rose-500/30"
+                      : "bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-500 border-emerald-500/30"
+                  )}
+                  title={isFollowupDisabled ? "24-hour Auto Follow-up is disabled for this number. Click to Turn ON." : "24-hour Auto Follow-up is active. Click to Turn OFF."}
+                >
+                  {isToggling24hFollowup ? (
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                  ) : isFollowupDisabled ? (
+                    <Ban className="w-3.5 h-3.5" />
+                  ) : (
+                    <Power className="w-3.5 h-3.5" />
+                  )}
+                  <span>{isFollowupDisabled ? '24h Auto: OFF' : '24h Auto: ON'}</span>
+                </button>
+
                 <button
                   type="button"
                   onClick={handleTriggerManualFollowup}
