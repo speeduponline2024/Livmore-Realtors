@@ -527,6 +527,7 @@ Deno.serve(async (req: Request) => {
       });
     }
 
+
     // Action 0: Get Call History
     if (action === "get_call_history") {
       const targetPhone = body.phone_number || body.phone || body.mobile || body.mobile_number || queryPhone || headerPhone;
@@ -2639,9 +2640,13 @@ Deno.serve(async (req: Request) => {
             executionResult.meta_response = metaData;
             executionResult.components = components;
 
-            if (!metaRes?.ok) {
+            const metaMsgId = metaData?.messages?.[0]?.id || null;
+            const isSuccess = metaRes?.ok && Boolean(metaMsgId);
+            const metaErrMsg = isSuccess ? null : (metaData?.error?.message || "Failed to dispatch template via Meta Cloud API");
+
+            if (!isSuccess) {
               console.error("Meta Template Send Error:", metaData);
-              executionResult.meta_error = metaData?.error?.message || "Failed to dispatch template via Meta Cloud API";
+              executionResult.meta_error = metaErrMsg;
             }
 
             // Update contact last_message_at -> Resets the rolling 24-hr inactivity clock!
@@ -2658,16 +2663,26 @@ Deno.serve(async (req: Request) => {
               .eq("contact_id", contact.id)
               .maybeSingle();
 
+            const nowIso = new Date().toISOString();
             if (existingConv) {
               convId = existingConv.id;
               await supabase
                 .from("conversations")
-                .update({ last_message_text: `[Template: ${template_name}]`, updated_at: new Date().toISOString() })
+                .update({
+                  last_message_text: isSuccess ? `[Template: ${template_name}]` : `⚠️ [Failed: ${template_name}]`,
+                  last_message_at: nowIso,
+                  updated_at: nowIso,
+                })
                 .eq("id", convId);
             } else {
               const { data: newConv } = await supabase
                 .from("conversations")
-                .insert({ contact_id: contact.id, last_message_text: `[Template: ${template_name}]`, status: "open" })
+                .insert({
+                  contact_id: contact.id,
+                  last_message_text: isSuccess ? `[Template: ${template_name}]` : `⚠️ [Failed: ${template_name}]`,
+                  last_message_at: nowIso,
+                  status: "open",
+                })
                 .select("id")
                 .single();
               convId = newConv?.id;
@@ -2681,14 +2696,28 @@ Deno.serve(async (req: Request) => {
                 message_type: "template",
                 template_name: template_name,
                 body: `[Template: ${template_name}]`,
-                status: "sent",
-                sender_type: "system",
-                whatsapp_message_id: metaData.messages?.[0]?.id || null,
+                template_data: {
+                  template_name,
+                  language_code: executionResult.matched_language || preferredLang,
+                  header_type: finalHeaderType,
+                  header_media_url: finalMediaUrl,
+                  header_filename: finalFilename,
+                  variables: rawVars,
+                  components,
+                },
+                status: isSuccess ? "sent" : "failed",
+                error_message: metaErrMsg,
+                sender_type: "agent",
+                meta_message_id: metaMsgId,
               });
             }
           } catch (mErr: any) {
             executionResult.meta_error = mErr.message;
           }
+        } else {
+          executionResult.meta_error = !phoneNumberId || !accessToken
+            ? "Meta WhatsApp credentials not configured in Settings"
+            : "Recipient contact phone number missing";
         }
       }
 
@@ -2810,7 +2839,7 @@ Deno.serve(async (req: Request) => {
       if (lead?.id) {
         const actionDetails =
           follow_up_type === "template"
-            ? `Sent WhatsApp Template: ${template_name || "N/A"}`
+            ? `Sent WhatsApp Template: ${template_name || "N/A"}${executionResult.meta_error ? ` (Delivery Issue: ${executionResult.meta_error})` : ""}`
             : follow_up_type === "call"
             ? `Scheduled AI Call at ${call_time || "N/A"}${call_agenda ? ` | Agenda: ${call_agenda}` : ""}`
             : "No action required - Moved lead to Dormant";
