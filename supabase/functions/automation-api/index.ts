@@ -111,6 +111,305 @@ Deno.serve(async (req: Request) => {
     return !isNaN(fallback.getTime()) ? fallback.toISOString() : null;
   }
 
+  // Brochure PDF Constants
+  const BROCHURE_PDF_URL = "https://doucnsvarxdttarrxafg.supabase.co/storage/v1/object/public/media/1790396645645_Sales_Presentation_-_Arcadia.pdf";
+  const BROCHURE_FILENAME = "Sales_Presentation_-_Arcadia.pdf";
+  const BROCHURE_CAPTION = "Sales Presentation - Arcadia";
+
+  // Helper: Detect affirmative responses for brochure requests
+  function isAffirmativeBrochureRequest(val: unknown): boolean {
+    if (val === true || val === 1) return true;
+    if (!val) return false;
+    const s = String(val).trim().toLowerCase();
+    return (
+      s === "yes" ||
+      s === "y" ||
+      s === "yes, yes" ||
+      s === "yes yes" ||
+      s === "true" ||
+      s === "1" ||
+      s.startsWith("yes") ||
+      s.includes("send brochure") ||
+      s.includes("presentation")
+    );
+  }
+
+  // Helper: Parse site visit datetime (e.g. "2026-10-04 12:00:00") into Indian 12-hour format
+  // Returns { date: "04 Oct 2026", time: "12:00 PM" }
+  function parseSiteVisitDateTime(val: unknown): { date: string; time: string } | null {
+    if (val === null || val === undefined) return null;
+    const str = String(val).trim();
+    if (!str) return null;
+
+    const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+    // 1. Matches "YYYY-MM-DD HH:mm:ss" or "YYYY-MM-DDTHH:mm:ss" or with AM/PM
+    const isoLocalRegex = /^(\d{4})-(\d{2})-(\d{2})(?:[T\s](\d{1,2}):(\d{2})(?::(\d{2}))?)?(?:\s*(am|pm|AM|PM))?/;
+    const m = str.match(isoLocalRegex);
+    if (m) {
+      const year = parseInt(m[1], 10);
+      const monthIdx = parseInt(m[2], 10) - 1;
+      const day = parseInt(m[3], 10);
+      let hour = m[4] !== undefined ? parseInt(m[4], 10) : 12;
+      const minute = m[5] !== undefined ? parseInt(m[5], 10) : 0;
+      const ampm = m[7] ? m[7].toUpperCase() : null;
+
+      if (monthIdx >= 0 && monthIdx < 12 && day >= 1 && day <= 31) {
+        const dd = String(day).padStart(2, "0");
+        const mmm = months[monthIdx];
+        const yyyy = String(year);
+        const dateFormatted = `${dd} ${mmm} ${yyyy}`;
+
+        let period = "PM";
+        if (ampm) {
+          period = ampm;
+          if (ampm === "AM" && hour === 12) hour = 0;
+          if (ampm === "PM" && hour < 12) hour += 12;
+        } else {
+          period = hour >= 12 ? "PM" : "AM";
+        }
+
+        const h12 = hour % 12 === 0 ? 12 : hour % 12;
+        const hh = String(h12).padStart(2, "0");
+        const mm = String(minute).padStart(2, "0");
+        const timeFormatted = `${hh}:${mm} ${period}`;
+
+        return { date: dateFormatted, time: timeFormatted };
+      }
+    }
+
+    // 2. Fallback to JavaScript Date (using Asia/Kolkata timezone)
+    const d = new Date(str);
+    if (!isNaN(d.getTime())) {
+      try {
+        const parts = new Intl.DateTimeFormat("en-IN", {
+          timeZone: "Asia/Kolkata",
+          day: "2-digit",
+          month: "short",
+          year: "numeric",
+          hour: "2-digit",
+          minute: "2-digit",
+          hour12: true,
+        }).formatToParts(d);
+
+        let dd = "";
+        let mmm = "";
+        let yyyy = "";
+        let hh = "";
+        let mm = "";
+        let dayPeriod = "PM";
+
+        for (const p of parts) {
+          if (p.type === "day") dd = p.value.padStart(2, "0");
+          else if (p.type === "month") mmm = p.value;
+          else if (p.type === "year") yyyy = p.value;
+          else if (p.type === "hour") hh = p.value.padStart(2, "0");
+          else if (p.type === "minute") mm = p.value.padStart(2, "0");
+          else if (p.type === "dayPeriod") dayPeriod = p.value.toUpperCase();
+        }
+
+        if (dd && mmm && yyyy) {
+          return {
+            date: `${dd} ${mmm} ${yyyy}`,
+            time: `${hh || "12"}:${mm || "00"} ${dayPeriod}`,
+          };
+        }
+      } catch {}
+    }
+
+    return null;
+  }
+
+  // Helper: Dispatch Arcadia Brochure PDF document via Meta WhatsApp Cloud API
+  async function sendBrochurePdfToLead(
+    supabaseClient: any,
+    targetPhone: string,
+    leadId?: string | null,
+    contactId?: string | null,
+    leadName?: string | null
+  ): Promise<{ success: boolean; messageId?: string; error?: string }> {
+    const cleanPhone = String(targetPhone).replace(/\D/g, "");
+    if (!cleanPhone || cleanPhone.length < 10) {
+      console.warn(`[sendBrochurePdfToLead] Invalid phone: ${targetPhone}`);
+      return { success: false, error: "Invalid phone number" };
+    }
+
+    // Fetch Meta credentials
+    const { data: metaSettings } = await supabaseClient
+      .from("meta_settings")
+      .select("phone_number_id, access_token")
+      .limit(1)
+      .maybeSingle();
+
+    const phoneNumberId = metaSettings?.phone_number_id || Deno.env.get("META_PHONE_NUMBER_ID");
+    const accessToken = metaSettings?.access_token || Deno.env.get("META_ACCESS_TOKEN");
+
+    if (!phoneNumberId || !accessToken) {
+      console.warn("[sendBrochurePdfToLead] Meta WhatsApp credentials not configured");
+      return { success: false, error: "Meta WhatsApp credentials not configured in meta_settings" };
+    }
+
+    const now = new Date().toISOString();
+    let resolvedContactId = contactId;
+    if (!resolvedContactId) {
+      const last10 = cleanPhone.slice(-10);
+      let { data: existingContact } = await supabaseClient
+        .from("contacts")
+        .select("id")
+        .or(`phone_number.eq.${cleanPhone},phone_number.ilike.%${last10}%`)
+        .maybeSingle();
+
+      if (!existingContact) {
+        const { data: createdContact } = await supabaseClient
+          .from("contacts")
+          .insert({
+            phone_number: cleanPhone,
+            name: leadName || `Lead ${cleanPhone}`,
+            last_message_at: now,
+          })
+          .select("id")
+          .single();
+        existingContact = createdContact;
+      }
+      resolvedContactId = existingContact?.id;
+    }
+
+    let convId: string | null = null;
+    if (resolvedContactId) {
+      const { data: existingConv } = await supabaseClient
+        .from("conversations")
+        .select("id")
+        .eq("contact_id", resolvedContactId)
+        .maybeSingle();
+
+      if (existingConv) {
+        convId = existingConv.id;
+      } else {
+        const { data: newConv } = await supabaseClient
+          .from("conversations")
+          .insert({
+            contact_id: resolvedContactId,
+            last_message_text: `📎 ${BROCHURE_FILENAME}`,
+            last_message_at: now,
+            status: "open",
+          })
+          .select("id")
+          .single();
+        convId = newConv?.id || null;
+      }
+    }
+
+    const metaPayload = {
+      messaging_product: "whatsapp",
+      recipient_type: "individual",
+      to: cleanPhone,
+      type: "document",
+      document: {
+        link: BROCHURE_PDF_URL,
+        caption: BROCHURE_CAPTION,
+        filename: BROCHURE_FILENAME,
+      },
+    };
+
+    console.log(`[sendBrochurePdfToLead] Dispatching Arcadia brochure PDF to ${cleanPhone}...`);
+
+    try {
+      const metaRes = await fetch(`https://graph.facebook.com/v21.0/${phoneNumberId}/messages`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(metaPayload),
+      });
+
+      const metaData = await metaRes.json();
+
+      if (!metaRes.ok) {
+        const errObj = metaData?.error;
+        let fullErrMsg = errObj?.message || "Meta API Error";
+        if (errObj?.error_data?.details) fullErrMsg = `${fullErrMsg}: ${errObj.error_data.details}`;
+        if (errObj?.code) fullErrMsg = `[Meta Error ${errObj.code}] ${fullErrMsg}`;
+
+        console.error(`[sendBrochurePdfToLead] Failed sending brochure to ${cleanPhone}:`, fullErrMsg);
+
+        if (convId && resolvedContactId) {
+          await supabaseClient.from("messages").insert({
+            conversation_id: convId,
+            contact_id: resolvedContactId,
+            direction: "outbound",
+            sender_type: "agent",
+            message_type: "document",
+            body: `📎 ${BROCHURE_FILENAME}`,
+            media_url: BROCHURE_PDF_URL,
+            media_type: "application/pdf",
+            status: "failed",
+            error_message: fullErrMsg,
+            raw_payload: metaData || null,
+          });
+
+          await supabaseClient
+            .from("conversations")
+            .update({
+              last_message_text: `⚠️ [Delivery Failed] 📎 ${BROCHURE_FILENAME}`,
+              last_message_at: now,
+            })
+            .eq("id", convId);
+        }
+
+        if (leadId) {
+          await supabaseClient.from("crm_notes").insert({
+            lead_id: leadId,
+            author_name: "Brochure Automation",
+            content: `⚠️ Failed to send Arcadia Sales Presentation PDF to ${cleanPhone}: ${fullErrMsg}`,
+          });
+        }
+
+        return { success: false, error: fullErrMsg };
+      }
+
+      const wamid = metaData.messages?.[0]?.id;
+      console.log(`[sendBrochurePdfToLead] Successfully delivered brochure PDF to ${cleanPhone} (wamid: ${wamid})`);
+
+      if (convId && resolvedContactId) {
+        await supabaseClient.from("messages").insert({
+          conversation_id: convId,
+          contact_id: resolvedContactId,
+          meta_message_id: wamid,
+          direction: "outbound",
+          sender_type: "agent",
+          message_type: "document",
+          body: `📎 ${BROCHURE_FILENAME}`,
+          media_url: BROCHURE_PDF_URL,
+          media_type: "application/pdf",
+          status: "sent",
+          error_message: null,
+        });
+
+        await supabaseClient
+          .from("conversations")
+          .update({
+            last_message_text: `📎 ${BROCHURE_FILENAME}`,
+            last_message_at: now,
+          })
+          .eq("id", convId);
+      }
+
+      if (leadId) {
+        await supabaseClient.from("crm_notes").insert({
+          lead_id: leadId,
+          author_name: "Brochure Automation",
+          content: `📄 Sent Arcadia Sales Presentation PDF (${BROCHURE_FILENAME}) to ${cleanPhone} via WhatsApp.`,
+        });
+      }
+
+      return { success: true, messageId: wamid };
+    } catch (netErr: any) {
+      console.error(`[sendBrochurePdfToLead] Network error sending brochure:`, netErr);
+      return { success: false, error: netErr?.message || "Network exception sending brochure" };
+    }
+  }
+
   // Helper: Retrieve all call logs and generate consolidated multi-call summary
   async function handleGetCallHistory(rawPhone: string | null | undefined) {
     if (!rawPhone) {
@@ -506,6 +805,12 @@ Deno.serve(async (req: Request) => {
     ) {
       action = "get_call_history";
     } else if (
+      normalizedAction === "send_brochure" ||
+      normalizedAction === "send_presentation" ||
+      normalizedAction === "dispatch_brochure"
+    ) {
+      action = "send_brochure";
+    } else if (
       normalizedAction === "sync_lead_intelligence" ||
       normalizedAction === "update_lead_stage" ||
       normalizedAction === "update_stage" ||
@@ -527,11 +832,64 @@ Deno.serve(async (req: Request) => {
       });
     }
 
-
     // Action 0: Get Call History
     if (action === "get_call_history") {
       const targetPhone = body.phone_number || body.phone || body.mobile || body.mobile_number || queryPhone || headerPhone;
       return await handleGetCallHistory(targetPhone);
+    }
+
+    // Action: Send Brochure PDF (Arcadia Sales Presentation)
+    if (action === "send_brochure") {
+      const rawTargetPhone = body.phone || body.phone_number || body.mobile || body.mobile_number || headerPhone || reqUrl.searchParams.get("phone");
+      const targetLeadId = body.lead_id || headerLeadId || reqUrl.searchParams.get("lead_id");
+      const contactId = body.contact_id || reqUrl.searchParams.get("contact_id");
+
+      let finalPhone = rawTargetPhone;
+      let resolvedLeadId = targetLeadId;
+      let resolvedContactId = contactId;
+
+      if (!finalPhone && resolvedLeadId) {
+        const { data: leadData } = await supabase
+          .from("crm_leads")
+          .select("id, contact_id, contact:contacts(phone_number, name)")
+          .eq("id", resolvedLeadId)
+          .maybeSingle();
+        if (leadData) {
+          finalPhone = leadData.contact?.phone_number;
+          resolvedContactId = leadData.contact_id;
+        }
+      }
+
+      if (!finalPhone) {
+        return new Response(JSON.stringify({ 
+          success: false, 
+          error: "Missing required phone number or lead_id for sending brochure" 
+        }), {
+          status: 400,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      const result = await sendBrochurePdfToLead(
+        supabase,
+        finalPhone,
+        resolvedLeadId,
+        resolvedContactId
+      );
+
+      return new Response(JSON.stringify({
+        success: result.success,
+        action: "send_brochure",
+        phone: finalPhone,
+        lead_id: resolvedLeadId,
+        media_url: BROCHURE_PDF_URL,
+        filename: BROCHURE_FILENAME,
+        message_id: result.messageId,
+        error: result.error,
+      }), {
+        status: result.success ? 200 : 400,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
     }
 
     // Action 1: Test Connection
@@ -1146,6 +1504,26 @@ Deno.serve(async (req: Request) => {
             rawVal = lead?.preferred_call_time || lead?.custom_variables?.preferred_call_time || null;
           } else if (mappedField === "site_visit_time") {
             rawVal = lead?.custom_variables?.site_visit_time || lead?.custom_variables?.site_visit_datetime || null;
+          } else if (mappedField === "site_visit_date" || mappedField === "visit_date") {
+            const direct = lead?.custom_variables?.site_visit_date || lead?.custom_variables?.visit_date;
+            if (direct && !isBlankValue(direct)) {
+              rawVal = direct;
+            } else {
+              const rawSv = lead?.custom_variables?.site_visit_time || lead?.custom_variables?.site_visit_datetime || null;
+              const parsed = parseSiteVisitDateTime(rawSv);
+              if (parsed) rawVal = parsed.date;
+            }
+          } else if (mappedField === "site_visit_time_12h" || mappedField === "site_visit_slot" || mappedField === "site_visit_time_formatted" || mappedField === "visit_time") {
+            const direct = lead?.custom_variables?.site_visit_time_12h || lead?.custom_variables?.site_visit_slot || lead?.custom_variables?.visit_time;
+            if (direct && !isBlankValue(direct)) {
+              rawVal = direct;
+            } else {
+              const rawSv = lead?.custom_variables?.site_visit_time || lead?.custom_variables?.site_visit_datetime || null;
+              const parsed = parseSiteVisitDateTime(rawSv);
+              if (parsed) rawVal = parsed.time;
+            }
+          } else if (mappedField === "brochure") {
+            rawVal = lead?.custom_variables?.brochure || null;
           } else if (mappedField === "stage") {
             rawVal = lead?.stage?.name || lead?.custom_variables?.stage || null;
           } else if (mappedField && lead?.custom_variables?.[mappedField]) {
@@ -2526,6 +2904,26 @@ Deno.serve(async (req: Request) => {
                     rawVal = lead?.preferred_call_time || lead?.custom_variables?.preferred_call_time || null;
                   } else if (mappedField === "site_visit_time") {
                     rawVal = lead?.custom_variables?.site_visit_time || lead?.custom_variables?.site_visit_datetime || null;
+                  } else if (mappedField === "site_visit_date" || mappedField === "visit_date") {
+                    const direct = lead?.custom_variables?.site_visit_date || lead?.custom_variables?.visit_date;
+                    if (direct && !isBlankVal(direct)) {
+                      rawVal = direct;
+                    } else {
+                      const rawSv = lead?.custom_variables?.site_visit_time || lead?.custom_variables?.site_visit_datetime || null;
+                      const parsed = parseSiteVisitDateTime(rawSv);
+                      if (parsed) rawVal = parsed.date;
+                    }
+                  } else if (mappedField === "site_visit_time_12h" || mappedField === "site_visit_slot" || mappedField === "site_visit_time_formatted" || mappedField === "visit_time") {
+                    const direct = lead?.custom_variables?.site_visit_time_12h || lead?.custom_variables?.site_visit_slot || lead?.custom_variables?.visit_time;
+                    if (direct && !isBlankVal(direct)) {
+                      rawVal = direct;
+                    } else {
+                      const rawSv = lead?.custom_variables?.site_visit_time || lead?.custom_variables?.site_visit_datetime || null;
+                      const parsed = parseSiteVisitDateTime(rawSv);
+                      if (parsed) rawVal = parsed.time;
+                    }
+                  } else if (mappedField === "brochure") {
+                    rawVal = lead?.custom_variables?.brochure || null;
                   } else if (mappedField === "stage") {
                     rawVal = lead?.stage?.name || lead?.custom_variables?.stage || null;
                   } else if (mappedField && lead?.custom_variables?.[mappedField]) {
@@ -2786,6 +3184,8 @@ Deno.serve(async (req: Request) => {
       if (site_visit_time && lead?.id) {
         const parsedSvIso = parseDateToIso(site_visit_time) || site_visit_time;
         const currentCustomVars = lead?.custom_variables || {};
+        const parsedSv = parseSiteVisitDateTime(site_visit_time);
+
         await supabase
           .from("crm_leads")
           .update({
@@ -2794,6 +3194,13 @@ Deno.serve(async (req: Request) => {
               site_visit_time: parsedSvIso,
               site_visit_datetime: parsedSvIso,
               site_visit_scheduled: true,
+              ...(parsedSv ? {
+                site_visit_date: parsedSv.date,
+                site_visit_time_12h: parsedSv.time,
+                site_visit_slot: parsedSv.time,
+                visit_date: parsedSv.date,
+                visit_time: parsedSv.time,
+              } : {}),
             },
             updated_at: new Date().toISOString(),
           })
@@ -2806,6 +3213,10 @@ Deno.serve(async (req: Request) => {
           is_completed: false,
         });
         executionResult.site_visit_time = parsedSvIso;
+        if (parsedSv) {
+          executionResult.site_visit_date = parsedSv.date;
+          executionResult.site_visit_time_12h = parsedSv.time;
+        }
       }
 
       // HANDLE EXPLICIT LEAD STAGE UPDATE (Requested by external agent or post-call webhook)
@@ -2874,16 +3285,42 @@ Deno.serve(async (req: Request) => {
           lead_stage: matchedStage ? matchedStage.name : (lead?.stage?.name || null),
         };
 
+        const parsedSv = site_visit_time ? parseSiteVisitDateTime(site_visit_time) : null;
         const mergedVars = {
           ...(lead.custom_variables || {}),
           ...(follow_up_type === "call" || call_time
             ? { call_preferred_time: call_time, preferred_call_time: call_time, call_agenda: call_agenda || "" }
             : {}),
           ...(site_visit_time
-            ? { site_visit_time, site_visit_datetime: site_visit_time, site_visit_scheduled: true }
+            ? { 
+                site_visit_time, 
+                site_visit_datetime: site_visit_time, 
+                site_visit_scheduled: true,
+                ...(parsedSv ? {
+                  site_visit_date: parsedSv.date,
+                  site_visit_time_12h: parsedSv.time,
+                  site_visit_slot: parsedSv.time,
+                  visit_date: parsedSv.date,
+                  visit_time: parsedSv.time,
+                } : {}),
+              }
             : {}),
           followup_history: [...existingHistory, newEntry],
         };
+
+        // Check if brochure request was included
+        const rawBrochureReq = body.brochure || body.send_brochure || body.brochure_requested || body.presentation;
+        if (rawBrochureReq && isAffirmativeBrochureRequest(rawBrochureReq)) {
+          mergedVars.brochure = "Yes";
+          mergedVars.send_brochure = "Yes";
+          const bPhone = cleanPhone || contact?.phone_number;
+          if (bPhone) {
+            console.log(`[process_followup_action] Dispatching brochure PDF to ${bPhone}...`);
+            const bRes = await sendBrochurePdfToLead(supabase, bPhone, lead.id, contact?.id, contact?.name);
+            executionResult.brochure_sent = bRes.success;
+            if (!bRes.success) executionResult.brochure_error = bRes.error;
+          }
+        }
 
         await supabase
           .from("crm_leads")
@@ -3083,6 +3520,7 @@ Deno.serve(async (req: Request) => {
       // 4. Do not duplicate keys!
       let callScheduleTime: string | null = null;
       let siteVisitScheduleTime: string | null = null;
+      let shouldSendBrochure = false;
 
       for (const [rawKey, val] of Object.entries(incomingVars)) {
         const key = rawKey.trim();
@@ -3098,6 +3536,12 @@ Deno.serve(async (req: Request) => {
                                key === "site_visit_datetime" || 
                                key === "site_visit";
 
+        const isBrochureKey = key === "brochure" || 
+                              key === "send_brochure" || 
+                              key === "brochure_requested" || 
+                              key === "presentation" || 
+                              key === "sales_presentation";
+
         if (isCallKey) {
           if (!isEmptyValue(val)) {
             const parsedIso = parseDateToIso(val);
@@ -3109,6 +3553,16 @@ Deno.serve(async (req: Request) => {
           if (!isEmptyValue(val)) {
             const parsedIso = parseDateToIso(val);
             siteVisitScheduleTime = parsedIso || String(val);
+          }
+        } else if (isBrochureKey) {
+          if (!isEmptyValue(val)) {
+            if (isAffirmativeBrochureRequest(val)) {
+              existingCustomVars.brochure = "Yes";
+              existingCustomVars.send_brochure = "Yes";
+              shouldSendBrochure = true;
+            } else {
+              existingCustomVars[key] = val;
+            }
           }
         } else if (dedicatedColumns.has(key)) {
           // If non-empty, update dedicated column
@@ -3188,12 +3642,37 @@ Deno.serve(async (req: Request) => {
         existingCustomVars.site_visit_datetime = siteVisitScheduleTime;
         existingCustomVars.site_visit_scheduled = true;
 
+        const parsedSv = parseSiteVisitDateTime(siteVisitScheduleTime);
+        if (parsedSv) {
+          existingCustomVars.site_visit_date = parsedSv.date;
+          existingCustomVars.site_visit_time_12h = parsedSv.time;
+          existingCustomVars.site_visit_slot = parsedSv.time;
+          existingCustomVars.visit_date = parsedSv.date;
+          existingCustomVars.visit_time = parsedSv.time;
+        }
+
         await supabase.from("crm_tasks").insert({
           lead_id: targetLeadId,
           title: "Site Visit Scheduled",
           due_date: siteVisitScheduleTime,
           is_completed: false,
         });
+      }
+
+      // Handle Brochure Delivery ONCE per request
+      let brochureDispatchResult: any = null;
+      if (shouldSendBrochure) {
+        const targetPhone = curLead.contact?.phone_number || (phone_number ? String(phone_number).replace(/\D/g, "") : "");
+        if (targetPhone) {
+          console.log(`[update_lead] Auto-delivering Arcadia Brochure PDF to ${targetPhone}...`);
+          brochureDispatchResult = await sendBrochurePdfToLead(
+            supabase,
+            targetPhone,
+            targetLeadId,
+            curLead.contact_id,
+            curLead.contact?.name || curLead.title
+          );
+        }
       }
 
       // Always strip out first_inquiry from variables
@@ -3220,6 +3699,7 @@ Deno.serve(async (req: Request) => {
         message: "Lead variables synchronized successfully",
         lead: updatedLead,
         variables_updated: Object.keys(incomingVars),
+        brochure_dispatched: shouldSendBrochure ? (brochureDispatchResult?.success ?? false) : undefined,
       }), {
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       });

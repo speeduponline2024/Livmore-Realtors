@@ -166,11 +166,25 @@ export const TemplateMappingModal: React.FC<TemplateMappingModalProps> = ({
       { value: 'configuration', label: 'Configuration (e.g. Villa Plot)', badge: 'Lead Field', colorDot: '#ec4899' },
       { value: 'preferred_call_time', label: 'Preferred Call Time', badge: 'Lead Field', colorDot: '#14b8a6' },
       { value: 'stage', label: 'Pipeline Stage', badge: 'Lead Field', colorDot: '#06b6d4' },
+
+      // Site Visit Derived & Formatted Variables
+      { value: 'site_visit_date', label: 'Site Visit Date (e.g. 04 Oct 2026)', badge: 'Site Visit', colorDot: '#10b981' },
+      { value: 'site_visit_time_12h', label: 'Site Visit Time 12h (e.g. 12:00 PM)', badge: 'Site Visit', colorDot: '#3b82f6' },
+      { value: 'site_visit_slot', label: 'Site Visit Slot (e.g. 12:00 PM)', badge: 'Site Visit', colorDot: '#06b6d4' },
+      { value: 'site_visit_time', label: 'Site Visit Full DateTime (e.g. 2026-10-04 12:00:00)', badge: 'Site Visit', colorDot: '#8b5cf6' },
+
+      // Brochure Request Variable
+      { value: 'brochure', label: 'Brochure / Presentation (e.g. Yes)', badge: 'Brochure', colorDot: '#f59e0b' },
     ];
 
     // Add universal CRM variables
+    const standardKeys = new Set([
+      'first_name', 'full_name', 'last_name', 'phone_number',
+      'budget', 'configuration', 'preferred_call_time', 'stage',
+      'site_visit_date', 'site_visit_time_12h', 'site_visit_slot', 'site_visit_time', 'site_visit_datetime', 'brochure'
+    ]);
     universalKeys.forEach(k => {
-      if (!['first_name', 'full_name', 'last_name', 'budget', 'configuration', 'preferred_call_time'].includes(k)) {
+      if (!standardKeys.has(k)) {
         const readable = k.replace(/_/g, ' ').replace(/\b\w/g, l => l.toUpperCase());
         options.push({
           value: k,
@@ -197,6 +211,11 @@ export const TemplateMappingModal: React.FC<TemplateMappingModalProps> = ({
         preferred_location: '',
         preferred_call_time: '',
         stage: '',
+        site_visit_date: '',
+        site_visit_time_12h: '',
+        site_visit_slot: '',
+        site_visit_time: '',
+        brochure: '',
       };
     }
     return {
@@ -209,6 +228,11 @@ export const TemplateMappingModal: React.FC<TemplateMappingModalProps> = ({
       preferred_location: 'Prime Belt',
       preferred_call_time: 'Tomorrow, 04:00 PM',
       stage: 'Call Completed',
+      site_visit_date: '04 Oct 2026',
+      site_visit_time_12h: '12:00 PM',
+      site_visit_slot: '12:00 PM',
+      site_visit_time: '2026-10-04 12:00:00',
+      brochure: 'Yes',
     };
   }, [previewMode]);
 

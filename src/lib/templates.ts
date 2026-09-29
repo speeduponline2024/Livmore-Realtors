@@ -549,6 +549,91 @@ export interface VariableResolutionResult {
   isFallback: boolean;
 }
 
+// Robust parser for site visit date & 12-hour Indian time
+export function parseSiteVisitDateTime(val: unknown): { date: string; time: string } | null {
+  if (val === null || val === undefined) return null;
+  const str = String(val).trim();
+  if (!str) return null;
+
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+  // 1. Matches "YYYY-MM-DD HH:mm:ss" or "YYYY-MM-DDTHH:mm:ss" or with AM/PM
+  const isoLocalRegex = /^(\d{4})-(\d{2})-(\d{2})(?:[T\s](\d{1,2}):(\d{2})(?::(\d{2}))?)?(?:\s*(am|pm|AM|PM))?/;
+  const m = str.match(isoLocalRegex);
+  if (m) {
+    const year = parseInt(m[1], 10);
+    const monthIdx = parseInt(m[2], 10) - 1;
+    const day = parseInt(m[3], 10);
+    let hour = m[4] !== undefined ? parseInt(m[4], 10) : 12;
+    const minute = m[5] !== undefined ? parseInt(m[5], 10) : 0;
+    const ampm = m[7] ? m[7].toUpperCase() : null;
+
+    if (monthIdx >= 0 && monthIdx < 12 && day >= 1 && day <= 31) {
+      const dd = String(day).padStart(2, '0');
+      const mmm = months[monthIdx];
+      const yyyy = String(year);
+      const dateFormatted = `${dd} ${mmm} ${yyyy}`;
+
+      let period = 'PM';
+      if (ampm) {
+        period = ampm;
+        if (ampm === 'AM' && hour === 12) hour = 0;
+        if (ampm === 'PM' && hour < 12) hour += 12;
+      } else {
+        period = hour >= 12 ? 'PM' : 'AM';
+      }
+
+      const h12 = hour % 12 === 0 ? 12 : hour % 12;
+      const hh = String(h12).padStart(2, '0');
+      const mm = String(minute).padStart(2, '0');
+      const timeFormatted = `${hh}:${mm} ${period}`;
+
+      return { date: dateFormatted, time: timeFormatted };
+    }
+  }
+
+  // 2. Fallback to JavaScript Date (using Asia/Kolkata timezone)
+  const d = new Date(str);
+  if (!isNaN(d.getTime())) {
+    try {
+      const parts = new Intl.DateTimeFormat('en-IN', {
+        timeZone: 'Asia/Kolkata',
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: true,
+      }).formatToParts(d);
+
+      let dd = '';
+      let mmm = '';
+      let yyyy = '';
+      let hh = '';
+      let mm = '';
+      let dayPeriod = 'PM';
+
+      for (const p of parts) {
+        if (p.type === 'day') dd = p.value.padStart(2, '0');
+        else if (p.type === 'month') mmm = p.value;
+        else if (p.type === 'year') yyyy = p.value;
+        else if (p.type === 'hour') hh = p.value.padStart(2, '0');
+        else if (p.type === 'minute') mm = p.value.padStart(2, '0');
+        else if (p.type === 'dayPeriod') dayPeriod = p.value.toUpperCase();
+      }
+
+      if (dd && mmm && yyyy) {
+        return {
+          date: `${dd} ${mmm} ${yyyy}`,
+          time: `${hh || '12'}:${mm || '00'} ${dayPeriod}`,
+        };
+      }
+    } catch {}
+  }
+
+  return null;
+}
+
 // Universal helper to resolve template variable values from CRM lead or fallback
 export function resolveVariableForLead(
   mappedField: string | undefined,
@@ -597,6 +682,26 @@ export function resolveVariableForLead(
     rawValue = lead?.preferred_call_time || (lead?.custom_variables?.preferred_call_time as string) || null;
   } else if (mappedField === 'site_visit_time') {
     rawValue = (lead?.custom_variables?.site_visit_time as string) || (lead?.custom_variables?.site_visit_datetime as string) || null;
+  } else if (mappedField === 'site_visit_date' || mappedField === 'visit_date') {
+    const directDate = (lead?.custom_variables?.site_visit_date as string) || (lead?.custom_variables?.visit_date as string);
+    if (directDate && !isBlank(directDate)) {
+      rawValue = directDate;
+    } else {
+      const rawSv = (lead?.custom_variables?.site_visit_time as string) || (lead?.custom_variables?.site_visit_datetime as string) || null;
+      const parsed = parseSiteVisitDateTime(rawSv);
+      if (parsed) rawValue = parsed.date;
+    }
+  } else if (mappedField === 'site_visit_time_12h' || mappedField === 'site_visit_slot' || mappedField === 'site_visit_time_formatted' || mappedField === 'visit_time') {
+    const directTime = (lead?.custom_variables?.site_visit_time_12h as string) || (lead?.custom_variables?.site_visit_slot as string) || (lead?.custom_variables?.visit_time as string);
+    if (directTime && !isBlank(directTime)) {
+      rawValue = directTime;
+    } else {
+      const rawSv = (lead?.custom_variables?.site_visit_time as string) || (lead?.custom_variables?.site_visit_datetime as string) || null;
+      const parsed = parseSiteVisitDateTime(rawSv);
+      if (parsed) rawValue = parsed.time;
+    }
+  } else if (mappedField === 'brochure') {
+    rawValue = (lead?.custom_variables?.brochure as string) || null;
   } else if (mappedField === 'stage') {
     rawValue = lead?.stage?.name || (lead?.custom_variables?.stage as string) || null;
   } else if (mappedField && lead?.custom_variables?.[mappedField]) {

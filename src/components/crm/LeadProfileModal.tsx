@@ -42,6 +42,7 @@ import {
   buildUnifiedFollowupPayload,
   toggleLeadFollowupStatus
 } from '@/lib/followups';
+import { parseSiteVisitDateTime } from '@/lib/templates';
 import type { MediaItem } from '@/components/media/MediaLibraryView';
 import type { CrmLead, CrmStage, CrmTask, CrmNote, Message, Conversation, CallLog, Contact } from '@/types/database';
 
@@ -550,13 +551,54 @@ export const LeadProfileModal: React.FC<LeadProfileModalProps> = ({
         varsToSave.site_visit_datetime = svTime;
         if (svTime) {
           varsToSave.site_visit_scheduled = 'true';
+          const parsedSv = parseSiteVisitDateTime(svTime);
+          if (parsedSv) {
+            varsToSave.site_visit_date = parsedSv.date;
+            varsToSave.site_visit_time_12h = parsedSv.time;
+            varsToSave.site_visit_slot = parsedSv.time;
+            varsToSave.visit_date = parsedSv.date;
+            varsToSave.visit_time = parsedSv.time;
+          }
         }
       }
+
+      // Check if brochure variable is set to affirmative (e.g. Yes, Y, Yes, Yes, true)
+      const brochureCandidate = varsToSave.brochure ?? varsToSave.send_brochure;
+      const prevBrochure = currentLead.custom_variables?.brochure ?? currentLead.custom_variables?.send_brochure;
+      const isAffirmative = (v: unknown) => {
+        if (v === true || v === 1) return true;
+        if (!v) return false;
+        const s = String(v).trim().toLowerCase();
+        return s === 'yes' || s === 'y' || s === 'yes, yes' || s === 'yes yes' || s === 'true' || s === '1' || s.startsWith('yes');
+      };
+
+      if (isAffirmative(brochureCandidate)) {
+        varsToSave.brochure = 'Yes';
+      }
+
+      const shouldTriggerBrochure = isAffirmative(brochureCandidate) && !isAffirmative(prevBrochure);
 
       await supabase
         .from('crm_leads')
         .update(updates)
         .eq('id', currentLead.id);
+
+      // Auto-dispatch brochure PDF via WhatsApp if requested
+      if (shouldTriggerBrochure && currentLead.contact?.phone_number) {
+        fetch(`${import.meta.env.VITE_SUPABASE_URL || 'https://doucnsvarxdttarrxafg.supabase.co'}/functions/v1/automation-api`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${import.meta.env.VITE_SUPABASE_ANON_KEY}`,
+          },
+          body: JSON.stringify({
+            action: 'send_brochure',
+            lead_id: currentLead.id,
+            phone: currentLead.contact.phone_number,
+            contact_id: currentLead.contact_id,
+          }),
+        }).catch(bErr => console.warn('Failed to dispatch brochure:', bErr));
+      }
 
       setCurrentLead(prev => ({
         ...prev,
