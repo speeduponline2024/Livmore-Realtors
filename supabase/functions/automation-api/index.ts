@@ -143,7 +143,49 @@ Deno.serve(async (req: Request) => {
 
     const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-    // 1. Matches "YYYY-MM-DD HH:mm:ss" or "YYYY-MM-DDTHH:mm:ss" or with AM/PM
+    // 1. If string has UTC 'Z' or timezone offset (+05:30, -04:00, etc.), convert using Asia/Kolkata timezone
+    const hasTimezone = /(?:Z|[+-]\d{2}(?::?\d{2})?)$/i.test(str);
+    if (hasTimezone) {
+      const d = new Date(str);
+      if (!isNaN(d.getTime())) {
+        try {
+          const parts = new Intl.DateTimeFormat("en-IN", {
+            timeZone: "Asia/Kolkata",
+            day: "2-digit",
+            month: "short",
+            year: "numeric",
+            hour: "2-digit",
+            minute: "2-digit",
+            hour12: true,
+          }).formatToParts(d);
+
+          let dd = "";
+          let mmm = "";
+          let yyyy = "";
+          let hh = "";
+          let mm = "";
+          let dayPeriod = "PM";
+
+          for (const p of parts) {
+            if (p.type === "day") dd = p.value.padStart(2, "0");
+            else if (p.type === "month") mmm = p.value;
+            else if (p.type === "year") yyyy = p.value;
+            else if (p.type === "hour") hh = p.value.padStart(2, "0");
+            else if (p.type === "minute") mm = p.value.padStart(2, "0");
+            else if (p.type === "dayPeriod") dayPeriod = p.value.toUpperCase();
+          }
+
+          if (dd && mmm && yyyy) {
+            return {
+              date: `${dd} ${mmm} ${yyyy}`,
+              time: `${hh || "12"}:${mm || "00"} ${dayPeriod}`,
+            };
+          }
+        } catch {}
+      }
+    }
+
+    // 2. Matches local string "YYYY-MM-DD HH:mm:ss" or "YYYY-MM-DDTHH:mm:ss" without timezone offset
     const isoLocalRegex = /^(\d{4})-(\d{2})-(\d{2})(?:[T\s](\d{1,2}):(\d{2})(?::(\d{2}))?)?(?:\s*(am|pm|AM|PM))?/;
     const m = str.match(isoLocalRegex);
     if (m) {
@@ -178,7 +220,7 @@ Deno.serve(async (req: Request) => {
       }
     }
 
-    // 2. Fallback to JavaScript Date (using Asia/Kolkata timezone)
+    // 3. Fallback to JavaScript Date (using Asia/Kolkata timezone)
     const d = new Date(str);
     if (!isNaN(d.getTime())) {
       try {
@@ -3520,6 +3562,7 @@ Deno.serve(async (req: Request) => {
       // 4. Do not duplicate keys!
       let callScheduleTime: string | null = null;
       let siteVisitScheduleTime: string | null = null;
+      let rawSiteVisitInput: unknown = null;
       let shouldSendBrochure = false;
 
       for (const [rawKey, val] of Object.entries(incomingVars)) {
@@ -3551,6 +3594,7 @@ Deno.serve(async (req: Request) => {
           }
         } else if (isSiteVisitKey) {
           if (!isEmptyValue(val)) {
+            rawSiteVisitInput = val;
             const parsedIso = parseDateToIso(val);
             siteVisitScheduleTime = parsedIso || String(val);
           }
@@ -3642,7 +3686,7 @@ Deno.serve(async (req: Request) => {
         existingCustomVars.site_visit_datetime = siteVisitScheduleTime;
         existingCustomVars.site_visit_scheduled = true;
 
-        const parsedSv = parseSiteVisitDateTime(siteVisitScheduleTime);
+        const parsedSv = parseSiteVisitDateTime(rawSiteVisitInput) || parseSiteVisitDateTime(siteVisitScheduleTime);
         if (parsedSv) {
           existingCustomVars.site_visit_date = parsedSv.date;
           existingCustomVars.site_visit_time_12h = parsedSv.time;

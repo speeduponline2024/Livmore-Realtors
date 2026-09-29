@@ -557,7 +557,49 @@ export function parseSiteVisitDateTime(val: unknown): { date: string; time: stri
 
   const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
-  // 1. Matches "YYYY-MM-DD HH:mm:ss" or "YYYY-MM-DDTHH:mm:ss" or with AM/PM
+  // 1. If string has UTC 'Z' or timezone offset (+05:30, -04:00, etc.), convert using Asia/Kolkata timezone
+  const hasTimezone = /(?:Z|[+-]\d{2}(?::?\d{2})?)$/i.test(str);
+  if (hasTimezone) {
+    const d = new Date(str);
+    if (!isNaN(d.getTime())) {
+      try {
+        const parts = new Intl.DateTimeFormat('en-IN', {
+          timeZone: 'Asia/Kolkata',
+          day: '2-digit',
+          month: 'short',
+          year: 'numeric',
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: true,
+        }).formatToParts(d);
+
+        let dd = '';
+        let mmm = '';
+        let yyyy = '';
+        let hh = '';
+        let mm = '';
+        let dayPeriod = 'PM';
+
+        for (const p of parts) {
+          if (p.type === 'day') dd = p.value.padStart(2, '0');
+          else if (p.type === 'month') mmm = p.value;
+          else if (p.type === 'year') yyyy = p.value;
+          else if (p.type === 'hour') hh = p.value.padStart(2, '0');
+          else if (p.type === 'minute') mm = p.value.padStart(2, '0');
+          else if (p.type === 'dayPeriod') dayPeriod = p.value.toUpperCase();
+        }
+
+        if (dd && mmm && yyyy) {
+          return {
+            date: `${dd} ${mmm} ${yyyy}`,
+            time: `${hh || '12'}:${mm || '00'} ${dayPeriod}`,
+          };
+        }
+      } catch {}
+    }
+  }
+
+  // 2. Matches local string "YYYY-MM-DD HH:mm:ss" or "YYYY-MM-DDTHH:mm:ss" without timezone offset
   const isoLocalRegex = /^(\d{4})-(\d{2})-(\d{2})(?:[T\s](\d{1,2}):(\d{2})(?::(\d{2}))?)?(?:\s*(am|pm|AM|PM))?/;
   const m = str.match(isoLocalRegex);
   if (m) {
@@ -592,7 +634,7 @@ export function parseSiteVisitDateTime(val: unknown): { date: string; time: stri
     }
   }
 
-  // 2. Fallback to JavaScript Date (using Asia/Kolkata timezone)
+  // 3. Fallback to JavaScript Date (using Asia/Kolkata timezone)
   const d = new Date(str);
   if (!isNaN(d.getTime())) {
     try {
