@@ -51,20 +51,20 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
             LR
           </div>
           <div>
-            <p className="text-lg font-semibold tracking-tight text-foreground">LIVMORE REALTORS</p>
-            <p className="text-xs text-muted-foreground uppercase tracking-wider">AI SALES SYSTEM</p>
+            <p className="font-display font-semibold text-lg tracking-tight text-foreground">Livmore Realtors</p>
+            <p className="text-xs text-muted-foreground uppercase tracking-wider font-sans font-medium">AI SALES SYSTEM</p>
           </div>
         </div>
 
         {/* Hero Pitch */}
         <div className="relative max-w-xl">
-          <p className="mb-5 text-xs font-medium uppercase tracking-[0.22em] text-primary">
+          <p className="mb-5 text-xs font-medium uppercase tracking-[0.22em] text-primary font-sans">
             LIVMORE REALTORS · LUXURY REAL ESTATE
           </p>
-          <h1 className="text-6xl font-medium leading-[1.03] tracking-tight text-foreground">
+          <h1 className="text-4xl lg:text-6xl font-display font-semibold leading-[1.08] tracking-tight text-foreground">
             Turn every enquiry into a clear next move.
           </h1>
-          <p className="mt-6 max-w-lg text-lg leading-8 text-muted-foreground">
+          <p className="mt-6 max-w-lg text-lg leading-8 text-muted-foreground font-sans">
             One intelligent command center for leads, WhatsApp conversations, AI voice calls, site visits, and bookings.
           </p>
         </div>
@@ -77,8 +77,8 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
             ['WhatsApp', 'Cloud API'],
           ].map(([value, label]) => (
             <div key={label}>
-              <p className="text-2xl font-medium tabular-nums text-foreground">{value}</p>
-              <p className="mt-1 text-xs text-muted-foreground">{label}</p>
+              <p className="text-2xl font-display font-semibold tabular-nums text-foreground">{value}</p>
+              <p className="mt-1 text-xs text-muted-foreground font-sans">{label}</p>
             </div>
           ))}
         </div>
@@ -93,15 +93,15 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
               LR
             </div>
             <div>
-              <span className="text-lg font-semibold text-foreground">LIVMORE REALTORS</span>
-              <p className="text-[10px] text-muted-foreground uppercase tracking-wider">AI SALES SYSTEM</p>
+              <span className="text-lg font-display font-semibold text-foreground">Livmore Realtors</span>
+              <p className="text-[10px] text-muted-foreground uppercase tracking-wider font-sans">AI SALES SYSTEM</p>
             </div>
           </div>
 
-          <p className="text-xs font-medium uppercase tracking-[0.2em] text-primary">
+          <p className="text-xs font-medium uppercase tracking-[0.2em] text-primary font-sans">
             Secure workspace
           </p>
-          <h2 className="mt-3 text-4xl font-medium tracking-tight text-foreground">
+          <h2 className="mt-3 text-2xl font-display font-semibold tracking-tight text-foreground">
             Welcome back
           </h2>
           <p className="mt-3 text-sm text-muted-foreground">

@@ -995,9 +995,9 @@ export const LeadProfileModal: React.FC<LeadProfileModalProps> = ({
             </div>
             <div>
               <div className="flex items-center space-x-2">
-                <h3 className="text-base font-semibold text-foreground">
+                <h2 className="text-xl md:text-2xl font-display font-semibold text-foreground tracking-tight">
                   {currentLead.contact?.name || currentLead.title}
-                </h3>
+                </h2>
                 <span
                   className={cn(
                     "text-[10px] font-bold uppercase px-2 py-0.5 rounded-md",

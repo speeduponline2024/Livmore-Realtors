@@ -222,8 +222,8 @@ export const MediaLibraryView: React.FC = () => {
             <FolderArchive className="w-5 h-5" />
           </div>
           <div>
-            <h1 className="text-base font-semibold text-foreground tracking-tight">Media & Document Library</h1>
-            <p className="text-xs text-muted-foreground">
+            <h1 className="text-base sm:text-lg font-display font-semibold text-foreground tracking-tight">Media & Document Library</h1>
+            <p className="text-xs text-muted-foreground font-sans">
               Upload brochures, floor plans, walk-through videos, and images to share with leads on WhatsApp.
             </p>
           </div>

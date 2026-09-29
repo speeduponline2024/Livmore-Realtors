@@ -832,12 +832,12 @@ export const ElevenLabsView: React.FC<ElevenLabsViewProps> = ({ onOpenLead }) =>
           </div>
           <div>
             <div className="flex items-center space-x-2">
-              <h2 className="text-lg font-semibold text-foreground">ElevenLabs AI Voice Calling</h2>
-              <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-primary/20 text-primary border border-primary/30">
+              <h1 className="text-2xl md:text-3xl font-display font-semibold text-foreground tracking-tight">ElevenLabs AI Voice Calling</h1>
+              <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-primary/20 text-primary border border-primary/30 font-sans">
                 Conversational AI
               </span>
             </div>
-            <p className="text-xs text-muted-foreground mt-0.5">
+            <p className="text-xs text-muted-foreground mt-0.5 font-sans">
               Place automated outbound AI voice calls to real estate leads, collect client requirements, and review transcripts.
             </p>
           </div>
@@ -961,50 +961,50 @@ export const ElevenLabsView: React.FC<ElevenLabsViewProps> = ({ onOpenLead }) =>
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
         <div className="glass-panel p-5 rounded-2xl border border-border shadow-sm transition-all hover:border-primary/40">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-muted-foreground">Calls Today</span>
+            <span className="text-xs font-medium text-muted-foreground font-sans">Calls Today</span>
             <div className="w-8 h-8 rounded-lg bg-primary/20 text-primary flex items-center justify-center">
               <PhoneCall className="w-4 h-4" />
             </div>
           </div>
-          <p className="text-3xl font-semibold tabular-nums text-foreground mt-2">{callsToday.length}</p>
-          <span className="text-[11px] text-muted-foreground mt-1 block">Live 24h voice inquiries</span>
+          <p className="text-4xl font-display font-semibold tabular-nums text-foreground mt-2">{callsToday.length}</p>
+          <span className="text-[11px] text-muted-foreground mt-1 block font-sans">Live 24h voice inquiries</span>
         </div>
 
         <div className="glass-panel p-5 rounded-2xl border border-border shadow-sm transition-all hover:border-primary/40">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-muted-foreground">Completed Conversations</span>
+            <span className="text-xs font-medium text-muted-foreground font-sans">Completed Conversations</span>
             <div className="w-8 h-8 rounded-lg bg-primary/20 text-primary flex items-center justify-center">
               <CheckCircle2 className="w-4 h-4" />
             </div>
           </div>
-          <p className="text-3xl font-semibold tabular-nums text-foreground mt-2">{completedCalls.length}</p>
-          <span className="text-[11px] text-primary font-semibold mt-1 block">
+          <p className="text-4xl font-display font-semibold tabular-nums text-foreground mt-2">{completedCalls.length}</p>
+          <span className="text-[11px] text-primary font-semibold mt-1 block font-sans">
             {callLogs.length > 0 ? `${Math.round((completedCalls.length / callLogs.length) * 100)}% connection rate` : '100%'}
           </span>
         </div>
 
         <div className="glass-panel p-5 rounded-2xl border border-border shadow-sm transition-all hover:border-primary/40">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-muted-foreground">Failed / Missed</span>
+            <span className="text-xs font-medium text-muted-foreground font-sans">Failed / Missed</span>
             <div className="w-8 h-8 rounded-lg bg-destructive/20 text-destructive flex items-center justify-center">
               <AlertTriangle className="w-4 h-4" />
             </div>
           </div>
-          <p className="text-3xl font-semibold tabular-nums text-foreground mt-2">{failedCalls.length}</p>
-          <span className="text-[11px] text-destructive font-semibold mt-1 block">
+          <p className="text-4xl font-display font-semibold tabular-nums text-foreground mt-2">{failedCalls.length}</p>
+          <span className="text-[11px] text-destructive font-semibold mt-1 block font-sans">
             {failedCalls.length > 0 ? 'Retry available below' : 'Zero call failures'}
           </span>
         </div>
 
         <div className="glass-panel p-5 rounded-2xl border border-border shadow-sm transition-all hover:border-primary/40">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-muted-foreground">Avg Call Duration</span>
+            <span className="text-xs font-medium text-muted-foreground font-sans">Avg Call Duration</span>
             <div className="w-8 h-8 rounded-lg bg-violet/20 text-violet flex items-center justify-center">
               <Clock className="w-4 h-4" />
             </div>
           </div>
-          <p className="text-3xl font-semibold tabular-nums text-foreground mt-2">{avgDurationFormatted}</p>
-          <span className="text-[11px] text-muted-foreground mt-1 block">Voice AI engagement time</span>
+          <p className="text-4xl font-display font-semibold tabular-nums text-foreground mt-2">{avgDurationFormatted}</p>
+          <span className="text-[11px] text-muted-foreground mt-1 block font-sans">Voice AI engagement time</span>
         </div>
       </div>
 
@@ -1013,10 +1013,10 @@ export const ElevenLabsView: React.FC<ElevenLabsViewProps> = ({ onOpenLead }) =>
         <div className="glass-panel border border-border rounded-2xl shadow-sm overflow-hidden text-foreground">
           <div className="px-6 py-4 border-b border-border flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-card/60">
             <div>
-              <h3 className="text-sm font-semibold text-foreground">
+              <h2 className="text-base font-display font-semibold text-foreground">
                 {subView === 'logs' ? 'ElevenLabs AI Call Logs & Summaries' : 'Scheduled & Due Outbound Calls Queue'}
-              </h3>
-              <p className="text-xs text-muted-foreground">
+              </h2>
+              <p className="text-xs text-muted-foreground font-sans">
                 {subView === 'logs' 
                   ? 'Detailed record of completed, in-progress, and failed voice calls' 
                   : 'Manage upcoming and due automated voice calls with custom calendar rescheduling'}

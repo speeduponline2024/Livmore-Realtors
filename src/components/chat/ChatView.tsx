@@ -713,10 +713,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   {activeContact.name ? activeContact.name.slice(0, 2).toUpperCase() : "WA"}
                 </div>
                 <div>
-                  <h3 className="text-sm font-semibold text-foreground leading-tight">
+                  <h3 className="text-base font-display font-semibold text-foreground leading-tight tracking-tight">
                     {activeContact.name || formatPhoneNumber(activeContact.phone_number)}
                   </h3>
-                  <p className="text-xs text-muted-foreground">
+                  <p className="text-xs text-muted-foreground font-sans">
                     {formatPhoneNumber(activeContact.phone_number)}
                   </p>
                 </div>

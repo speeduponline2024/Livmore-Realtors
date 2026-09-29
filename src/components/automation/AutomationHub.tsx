@@ -459,8 +459,8 @@ export const AutomationHub: React.FC<AutomationHubProps> = ({
             <Zap className="w-5 h-5" />
           </div>
           <div>
-            <h2 className="text-lg font-bold text-foreground">Automation Hub (n8n, Zapier & AI Agents)</h2>
-            <p className="text-xs text-muted-foreground">
+            <h1 className="text-xl md:text-2xl font-display font-semibold text-foreground tracking-tight">Automation Hub (n8n, Zapier & AI Agents)</h1>
+            <p className="text-xs text-muted-foreground font-sans">
               Connect external AI agents and low-code workflows to automatically ingest messages, dispatch WhatsApp replies, and update the Real Estate CRM.
             </p>
           </div>
@@ -477,8 +477,8 @@ export const AutomationHub: React.FC<AutomationHubProps> = ({
                 <Send className="w-4 h-4" />
               </div>
               <div>
-                <h3 className="text-sm font-bold text-foreground">Outbound Webhook (To n8n)</h3>
-                <p className="text-xs text-muted-foreground">Forward all incoming WhatsApp messages to your n8n workflow</p>
+                <h2 className="text-base font-display font-semibold text-foreground">Outbound Webhook (To n8n)</h2>
+                <p className="text-xs text-muted-foreground font-sans">Forward all incoming WhatsApp messages to your n8n workflow</p>
               </div>
             </div>
 
@@ -535,8 +535,8 @@ export const AutomationHub: React.FC<AutomationHubProps> = ({
               <Key className="w-4 h-4" />
             </div>
             <div>
-              <h3 className="text-sm font-bold text-foreground">Inbound Automation API Credentials</h3>
-              <p className="text-xs text-muted-foreground">Provide these to your external AI Agent or n8n HTTP Request node</p>
+              <h2 className="text-base font-display font-semibold text-foreground">Inbound Automation API Credentials</h2>
+              <p className="text-xs text-muted-foreground font-sans">Provide these to your external AI Agent or n8n HTTP Request node</p>
             </div>
           </div>
 

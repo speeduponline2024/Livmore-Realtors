@@ -381,11 +381,11 @@ export const AnalyticsDashboardView: React.FC<AnalyticsDashboardViewProps> = ({
             <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
             <span className="text-[10px] text-muted-foreground font-mono">Live Intelligence</span>
           </div>
-          <h1 className="mt-1 text-3xl font-semibold md:text-4xl text-foreground tracking-tight flex items-center gap-3">
+          <h1 className="mt-1 text-2xl md:text-3xl font-display font-semibold text-foreground tracking-tight flex items-center gap-3">
             <span>Executive Dashboard</span>
             {isRefreshing && <RefreshCw className="w-5 h-5 animate-spin text-primary shrink-0" />}
           </h1>
-          <p className="mt-1 text-xs text-muted-foreground">
+          <p className="mt-1 text-xs text-muted-foreground font-sans">
             Complete real-time operations, pipeline velocity, and customer engagement for LIVMORE REALTORS.
           </p>
         </div>
@@ -406,7 +406,7 @@ export const AnalyticsDashboardView: React.FC<AnalyticsDashboardViewProps> = ({
               type="button"
               onClick={() => setTimeRange(tab.id)}
               className={cn(
-                "px-3 py-1.5 rounded-lg text-xs font-medium transition-all cursor-pointer whitespace-nowrap",
+                "px-3 py-1.5 rounded-lg text-xs font-medium transition-all cursor-pointer whitespace-nowrap font-sans",
                 timeRange === tab.id
                   ? "bg-primary text-primary-foreground font-bold shadow-[0_0_16px_var(--primary-glow)]"
                   : "text-muted-foreground hover:text-foreground hover:bg-card/50"
@@ -434,13 +434,13 @@ export const AnalyticsDashboardView: React.FC<AnalyticsDashboardViewProps> = ({
           className="glass-panel rounded-2xl p-4.5 border border-border bg-card/70 hover:border-primary/50 transition-all cursor-pointer group shadow-sm hover:-translate-y-0.5"
         >
           <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-muted-foreground">New Leads</span>
+            <span className="text-xs font-medium text-muted-foreground font-sans">New Leads</span>
             <div className="w-8 h-8 rounded-xl bg-primary/10 border border-primary/20 text-primary flex items-center justify-center group-hover:scale-110 transition-transform">
               <Users className="w-4 h-4" />
             </div>
           </div>
           <div className="mt-3 flex items-baseline justify-between">
-            <span className="text-3xl font-semibold tabular-nums text-foreground">{totalLeadsCount}</span>
+            <span className="text-4xl font-display font-semibold tabular-nums text-foreground">{totalLeadsCount}</span>
             <div className={cn(
               "flex items-center gap-1 text-[11px] font-mono font-medium px-2 py-0.5 rounded-md",
               leadTrendPct >= 0 
@@ -451,7 +451,7 @@ export const AnalyticsDashboardView: React.FC<AnalyticsDashboardViewProps> = ({
               <span>{leadTrendPct >= 0 ? `+${leadTrendPct}%` : `${leadTrendPct}%`}</span>
             </div>
           </div>
-          <p className="mt-2 text-[11px] text-muted-foreground flex items-center justify-between">
+          <p className="mt-2 text-[11px] text-muted-foreground flex items-center justify-between font-sans">
             <span>{timeRange === 'all' ? 'Total leads stored' : 'vs. previous period'}</span>
             <span className="text-primary font-medium flex items-center gap-0.5 group-hover:underline">
               View Pipeline <ChevronRight className="w-3 h-3" />
@@ -465,13 +465,13 @@ export const AnalyticsDashboardView: React.FC<AnalyticsDashboardViewProps> = ({
           className="glass-panel rounded-2xl p-4.5 border border-border bg-card/70 hover:border-primary/50 transition-all cursor-pointer group shadow-sm hover:-translate-y-0.5"
         >
           <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-muted-foreground">AI Voice Calls</span>
+            <span className="text-xs font-medium text-muted-foreground font-sans">AI Voice Calls</span>
             <div className="w-8 h-8 rounded-xl bg-violet/20 border border-violet/30 text-violet flex items-center justify-center group-hover:scale-110 transition-transform">
               <PhoneCall className="w-4 h-4" />
             </div>
           </div>
           <div className="mt-3 flex items-baseline justify-between">
-            <span className="text-3xl font-semibold tabular-nums text-foreground">{totalCallsCount}</span>
+            <span className="text-4xl font-display font-semibold tabular-nums text-foreground">{totalCallsCount}</span>
             <div className="flex items-center space-x-1.5">
               <span className="text-[11px] font-mono px-2 py-0.5 rounded-md bg-violet/15 text-violet border border-violet/30 font-medium">
                 {callConnectedRate}% conn
@@ -501,13 +501,13 @@ export const AnalyticsDashboardView: React.FC<AnalyticsDashboardViewProps> = ({
           className="glass-panel rounded-2xl p-4.5 border border-border bg-card/70 hover:border-primary/50 transition-all cursor-pointer group shadow-sm hover:-translate-y-0.5"
         >
           <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-muted-foreground">WhatsApp Messages</span>
+            <span className="text-xs font-medium text-muted-foreground font-sans">WhatsApp Messages</span>
             <div className="w-8 h-8 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-500 flex items-center justify-center group-hover:scale-110 transition-transform">
               <MessageSquare className="w-4 h-4" />
             </div>
           </div>
           <div className="mt-3 flex items-baseline justify-between">
-            <span className="text-3xl font-semibold tabular-nums text-foreground">{totalMessagesCount}</span>
+            <span className="text-4xl font-display font-semibold tabular-nums text-foreground">{totalMessagesCount}</span>
             <div className="flex items-center space-x-1.5">
               <span className="text-[11px] font-mono px-2 py-0.5 rounded-md bg-muted text-muted-foreground border border-border font-medium">
                 {inboundMessagesCount} in · {outboundMessagesCount} out
@@ -523,7 +523,7 @@ export const AnalyticsDashboardView: React.FC<AnalyticsDashboardViewProps> = ({
               </div>
             </div>
           </div>
-          <p className="mt-2 text-[11px] text-muted-foreground flex items-center justify-between">
+          <p className="mt-2 text-[11px] text-muted-foreground flex items-center justify-between font-sans">
             <span>Meta WhatsApp API</span>
             <span className="text-emerald-400 font-medium flex items-center gap-0.5 group-hover:underline">
               Live Chats <ChevronRight className="w-3 h-3" />
@@ -537,18 +537,18 @@ export const AnalyticsDashboardView: React.FC<AnalyticsDashboardViewProps> = ({
           className="glass-panel rounded-2xl p-4.5 border border-border bg-card/70 hover:border-primary/50 transition-all cursor-pointer group shadow-sm hover:-translate-y-0.5"
         >
           <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-muted-foreground">Pending Follow-ups</span>
+            <span className="text-xs font-medium text-muted-foreground font-sans">Pending Follow-ups</span>
             <div className="w-8 h-8 rounded-xl bg-amber-500/10 border border-amber-500/20 text-amber-500 flex items-center justify-center group-hover:scale-110 transition-transform">
               <CalendarClock className="w-4 h-4" />
             </div>
           </div>
           <div className="mt-3 flex items-baseline justify-between">
-            <span className="text-3xl font-semibold tabular-nums text-foreground">{pendingTasksCount}</span>
+            <span className="text-4xl font-display font-semibold tabular-nums text-foreground">{pendingTasksCount}</span>
             <span className="text-[11px] font-mono px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-400 border border-amber-500/20 font-medium">
               {todayDueTasks.length} due today
             </span>
           </div>
-          <p className="mt-2 text-[11px] text-muted-foreground flex items-center justify-between">
+          <p className="mt-2 text-[11px] text-muted-foreground flex items-center justify-between font-sans">
             <span>{completedTasksCount} of {allTasksCount} completed</span>
             <span className="text-amber-400 font-medium flex items-center gap-0.5 group-hover:underline">
               Manage Tasks <ChevronRight className="w-3 h-3" />
@@ -563,13 +563,13 @@ export const AnalyticsDashboardView: React.FC<AnalyticsDashboardViewProps> = ({
         <div className="lg:col-span-7 glass-panel rounded-2xl p-5 border border-border bg-card/70 shadow-sm flex flex-col justify-between">
           <div className="flex items-center justify-between mb-4">
             <div>
-              <h2 className="text-sm font-bold text-foreground">Pipeline Stage Distribution</h2>
-              <p className="text-xs text-muted-foreground">Volume and progression across all configured sales stages</p>
+              <h2 className="text-base font-display font-semibold text-foreground">Pipeline Stage Distribution</h2>
+              <p className="text-xs text-muted-foreground font-sans">Volume and progression across all configured sales stages</p>
             </div>
             <button
               type="button"
               onClick={onOpenKanban}
-              className="text-xs font-semibold text-primary hover:underline flex items-center gap-1 cursor-pointer"
+              className="text-xs font-semibold text-primary hover:underline flex items-center gap-1 cursor-pointer font-sans"
             >
               <span>Open Pipeline</span>
               <ArrowRight className="w-3.5 h-3.5" />
@@ -612,7 +612,7 @@ export const AnalyticsDashboardView: React.FC<AnalyticsDashboardViewProps> = ({
             })}
           </div>
 
-          <div className="mt-4 pt-3 border-t border-border flex items-center justify-between text-[11px] text-muted-foreground">
+          <div className="mt-4 pt-3 border-t border-border flex items-center justify-between text-[11px] text-muted-foreground font-sans">
             <span>Total active leads in CRM: <strong className="text-foreground font-mono">{leads.length}</strong></span>
             <span className="flex items-center gap-1">
               <ShieldCheck className="w-3.5 h-3.5 text-primary" />
@@ -627,34 +627,34 @@ export const AnalyticsDashboardView: React.FC<AnalyticsDashboardViewProps> = ({
           <div className="glass-panel rounded-2xl p-5 border border-border bg-card/70 shadow-sm flex-1">
             <div className="flex items-center justify-between mb-3">
               <div>
-                <h3 className="text-sm font-bold text-foreground">Lead Temperature Split</h3>
-                <p className="text-xs text-muted-foreground">Buying intent based on AI engagement</p>
+                <h3 className="text-base font-display font-semibold text-foreground">Lead Temperature Split</h3>
+                <p className="text-xs text-muted-foreground font-sans">Buying intent based on AI engagement</p>
               </div>
               <Flame className="w-4 h-4 text-primary" />
             </div>
 
             <div className="grid grid-cols-3 gap-3 mt-4">
               <div className="p-3 rounded-xl bg-primary/10 border border-primary/20 text-center">
-                <span className="text-xs font-bold text-primary flex items-center justify-center gap-1">
+                <span className="text-xs font-bold text-primary flex items-center justify-center gap-1 font-sans">
                   <Flame className="w-3.5 h-3.5" /> Hot
                 </span>
-                <p className="text-2xl font-bold font-mono text-foreground mt-1">{tempStats.hot.count}</p>
+                <p className="text-2xl font-display font-semibold tabular-nums text-foreground mt-1">{tempStats.hot.count}</p>
                 <span className="text-[10px] text-primary font-mono font-medium">{tempStats.hot.pct}% of total</span>
               </div>
 
               <div className="p-3 rounded-xl bg-violet/10 border border-violet/20 text-center">
-                <span className="text-xs font-bold text-violet flex items-center justify-center gap-1">
+                <span className="text-xs font-bold text-violet flex items-center justify-center gap-1 font-sans">
                   <Zap className="w-3.5 h-3.5" /> Warm
                 </span>
-                <p className="text-2xl font-bold font-mono text-foreground mt-1">{tempStats.warm.count}</p>
+                <p className="text-2xl font-display font-semibold tabular-nums text-foreground mt-1">{tempStats.warm.count}</p>
                 <span className="text-[10px] text-violet font-mono font-medium">{tempStats.warm.pct}% of total</span>
               </div>
 
               <div className="p-3 rounded-xl bg-muted/40 border border-border text-center">
-                <span className="text-xs font-bold text-muted-foreground flex items-center justify-center gap-1">
+                <span className="text-xs font-bold text-muted-foreground flex items-center justify-center gap-1 font-sans">
                   ❄️ Cold
                 </span>
-                <p className="text-2xl font-bold font-mono text-foreground mt-1">{tempStats.cold.count}</p>
+                <p className="text-2xl font-display font-semibold tabular-nums text-foreground mt-1">{tempStats.cold.count}</p>
                 <span className="text-[10px] text-muted-foreground font-mono font-medium">{tempStats.cold.pct}% of total</span>
               </div>
             </div>
@@ -664,8 +664,8 @@ export const AnalyticsDashboardView: React.FC<AnalyticsDashboardViewProps> = ({
           <div className="glass-panel rounded-2xl p-5 border border-border bg-card/70 shadow-sm flex-1">
             <div className="flex items-center justify-between mb-2">
               <div>
-                <h3 className="text-sm font-bold text-foreground">7-Day Interaction Velocity</h3>
-                <p className="text-xs text-muted-foreground">Daily volume of incoming leads vs voice calls</p>
+                <h3 className="text-base font-display font-semibold text-foreground">7-Day Interaction Velocity</h3>
+                <p className="text-xs text-muted-foreground font-sans">Daily volume of incoming leads vs voice calls</p>
               </div>
               <div className="flex items-center space-x-3 text-[10px]">
                 <span className="flex items-center gap-1 text-foreground"><span className="w-2 h-2 rounded-full bg-primary" /> Leads</span>
@@ -710,12 +710,12 @@ export const AnalyticsDashboardView: React.FC<AnalyticsDashboardViewProps> = ({
               <div className="w-7 h-7 rounded-lg bg-emerald-500/10 text-emerald-500 flex items-center justify-center">
                 <MessageSquare className="w-3.5 h-3.5" />
               </div>
-              <h3 className="text-sm font-bold text-foreground">Recent Customer Chats</h3>
+              <h3 className="text-base font-display font-semibold text-foreground">Recent Customer Chats</h3>
             </div>
             <button
               type="button"
               onClick={() => onOpenChat('')}
-              className="text-xs font-semibold text-primary hover:underline flex items-center gap-0.5 cursor-pointer"
+              className="text-xs font-semibold text-primary hover:underline flex items-center gap-0.5 cursor-pointer font-sans"
             >
               <span>View All</span>
               <ChevronRight className="w-3.5 h-3.5" />
@@ -724,7 +724,7 @@ export const AnalyticsDashboardView: React.FC<AnalyticsDashboardViewProps> = ({
 
           <div className="mt-3 flex-1 space-y-2 overflow-y-auto">
             {recentChats.length === 0 ? (
-              <div className="py-8 text-center text-xs text-muted-foreground">
+              <div className="py-8 text-center text-xs text-muted-foreground font-sans">
                 No active conversations yet.
               </div>
             ) : (
@@ -746,7 +746,7 @@ export const AnalyticsDashboardView: React.FC<AnalyticsDashboardViewProps> = ({
                         {conv.last_message_at ? new Date(conv.last_message_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''}
                       </span>
                     </div>
-                    <p className="text-[11px] text-muted-foreground line-clamp-1 mt-0.5">
+                    <p className="text-[11px] text-muted-foreground line-clamp-1 mt-0.5 font-sans">
                       {conv.last_message_text || 'Active WhatsApp conversation'}
                     </p>
                   </div>
@@ -766,12 +766,12 @@ export const AnalyticsDashboardView: React.FC<AnalyticsDashboardViewProps> = ({
               <div className="w-7 h-7 rounded-lg bg-violet/20 text-violet flex items-center justify-center">
                 <PhoneCall className="w-3.5 h-3.5" />
               </div>
-              <h3 className="text-sm font-bold text-foreground">Recent Voice Calls</h3>
+              <h3 className="text-base font-display font-semibold text-foreground">Recent Voice Calls</h3>
             </div>
             <button
               type="button"
               onClick={onOpenVoice}
-              className="text-xs font-semibold text-violet hover:underline flex items-center gap-0.5 cursor-pointer"
+              className="text-xs font-semibold text-violet hover:underline flex items-center gap-0.5 cursor-pointer font-sans"
             >
               <span>Call Center</span>
               <ChevronRight className="w-3.5 h-3.5" />
@@ -780,7 +780,7 @@ export const AnalyticsDashboardView: React.FC<AnalyticsDashboardViewProps> = ({
 
           <div className="mt-3 flex-1 space-y-2.5 overflow-y-auto">
             {recentCalls.length === 0 ? (
-              <div className="py-8 text-center text-xs text-muted-foreground">
+              <div className="py-8 text-center text-xs text-muted-foreground font-sans">
                 No voice calls dispatched yet.
               </div>
             ) : (
@@ -809,11 +809,11 @@ export const AnalyticsDashboardView: React.FC<AnalyticsDashboardViewProps> = ({
                     </div>
 
                     {call.summary ? (
-                      <p className="text-[11px] text-muted-foreground italic line-clamp-2">
+                      <p className="text-[11px] text-muted-foreground italic line-clamp-2 font-sans">
                         "{call.summary}"
                       </p>
                     ) : (
-                      <p className="text-[11px] text-muted-foreground">Automated qualification call completed</p>
+                      <p className="text-[11px] text-muted-foreground font-sans">Automated qualification call completed</p>
                     )}
 
                     {call.recording_url && (
@@ -839,7 +839,7 @@ export const AnalyticsDashboardView: React.FC<AnalyticsDashboardViewProps> = ({
               <div className="w-7 h-7 rounded-lg bg-amber-500/10 text-amber-500 flex items-center justify-center">
                 <CalendarClock className="w-3.5 h-3.5" />
               </div>
-              <h3 className="text-sm font-bold text-foreground">Today's Due Tasks</h3>
+              <h3 className="text-base font-display font-semibold text-foreground">Today's Due Tasks</h3>
             </div>
             <button
               type="button"

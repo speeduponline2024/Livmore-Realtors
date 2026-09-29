@@ -120,8 +120,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </div>
           {!isCollapsed && (
             <div className="truncate min-w-0">
-              <p className="font-semibold text-sm tracking-tight text-sidebar-foreground">LIVMORE</p>
-              <p className="text-[10px] text-muted-foreground uppercase tracking-wider font-medium">REALTORS CRM</p>
+              <p className="font-display font-semibold text-base tracking-tight text-sidebar-foreground">Livmore</p>
+              <p className="text-[10px] text-muted-foreground uppercase tracking-wider font-medium font-sans">REALTORS CRM</p>
             </div>
           )}
         </div>

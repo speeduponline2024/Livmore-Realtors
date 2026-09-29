@@ -381,11 +381,11 @@ export const CrmKanban: React.FC<CrmKanbanProps> = ({
       <div className="ambient-glow enter-fade px-6 pt-5 pb-2 shrink-0">
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div>
-            <p className="text-xs font-medium uppercase tracking-[0.2em] text-primary">LEAD PIPELINE</p>
-            <h1 className="mt-1 text-2xl sm:text-3xl font-medium tracking-tight text-foreground">CRM Board</h1>
-            <p className="mt-1 text-xs text-muted-foreground">Manage and move buyers through the Livmore Realtors sales pipeline.</p>
+            <p className="text-xs font-medium uppercase tracking-[0.2em] text-primary font-sans">LEAD PIPELINE</p>
+            <h1 className="mt-1 text-2xl md:text-3xl font-display font-semibold tracking-tight text-foreground">CRM Board</h1>
+            <p className="mt-1 text-xs text-muted-foreground font-sans">Manage and move buyers through the Livmore Realtors sales pipeline.</p>
           </div>
-          <div className="rounded-xl border border-border bg-card/60 px-3.5 py-1.5 text-xs text-muted-foreground tabular-nums shadow-xs">
+          <div className="rounded-xl border border-border bg-card/60 px-3.5 py-1.5 text-xs text-muted-foreground tabular-nums shadow-xs font-sans">
             {filteredLeads.length} of {leads.length} leads
           </div>
         </div>
@@ -562,11 +562,11 @@ export const CrmKanban: React.FC<CrmKanbanProps> = ({
                           className="w-2.5 h-2.5 rounded-full shrink-0 shadow-2xs"
                           style={{ backgroundColor: stageStyle.dot }}
                         />
-                        <h3 className="text-xs font-semibold text-foreground tracking-wide truncate" title={stage.name}>
+                        <h3 className="text-sm font-display font-semibold text-foreground tracking-tight truncate" title={stage.name}>
                           {stage.name}
                         </h3>
                       </div>
-                      <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-semibold text-muted-foreground tabular-nums border border-border shrink-0 ml-1.5">
+                      <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-semibold text-muted-foreground tabular-nums border border-border shrink-0 ml-1.5 font-sans">
                         {stageLeads.length}
                       </span>
                     </div>

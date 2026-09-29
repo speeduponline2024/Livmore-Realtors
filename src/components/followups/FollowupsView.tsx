@@ -987,8 +987,8 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
               <CalendarClock className="w-4 h-4" />
             </div>
             <div>
-              <h1 className="text-sm font-bold tracking-tight">Smart Follow-up System</h1>
-              <p className="text-[11px] text-muted-foreground">Rolling 24-hour inactivity engine & AI webhook re-engagement</p>
+              <h1 className="text-base sm:text-lg font-display font-semibold tracking-tight">Smart Follow-up System</h1>
+              <p className="text-[11px] text-muted-foreground font-sans">Rolling 24-hour inactivity engine & AI webhook re-engagement</p>
             </div>
           </div>
 
@@ -998,7 +998,7 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
               type="button"
               onClick={() => setActiveTab('dashboard')}
               className={cn(
-                "flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer",
+                "flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer font-sans",
                 activeTab === 'dashboard'
                   ? "bg-card text-foreground shadow-2xs font-bold border border-border/80"
                   : "text-muted-foreground hover:text-foreground"
@@ -1011,7 +1011,7 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
               type="button"
               onClick={() => setActiveTab('setup')}
               className={cn(
-                "flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer",
+                "flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer font-sans",
                 activeTab === 'setup'
                   ? "bg-card text-foreground shadow-2xs font-bold border border-border/80"
                   : "text-muted-foreground hover:text-foreground"
@@ -1029,7 +1029,7 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
             <button
               type="button"
               onClick={() => setIsCreateModalOpen(true)}
-              className="flex items-center gap-1.5 px-3.5 py-1.5 bg-primary hover:bg-primary/90 text-primary-foreground rounded-xl text-xs font-semibold shadow-xs hover:shadow-md transition-all cursor-pointer shrink-0"
+              className="flex items-center gap-1.5 px-3.5 py-1.5 bg-primary hover:bg-primary/90 text-primary-foreground rounded-xl text-xs font-semibold shadow-xs hover:shadow-md transition-all cursor-pointer shrink-0 font-sans"
             >
               <Plus className="w-4 h-4" />
               <span>Schedule CRM Task</span>
@@ -1056,7 +1056,7 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
               <AlertCircle className="w-5 h-5 text-amber-500 shrink-0 mt-0.5" />
               <div>
                 <h3 className="text-xs font-bold text-foreground">Follow-up Agent Webhook URL Required</h3>
-                <p className="text-xs text-muted-foreground mt-0.5">
+                <p className="text-xs text-muted-foreground mt-0.5 font-sans">
                   Please enter and save your n8n Follow-up Agent Webhook URL in <strong>Settings &amp; Webhook API</strong> so post-call and 24-hour follow-up triggers can reach your agent.
                 </p>
               </div>
@@ -1064,7 +1064,7 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
             <button
               type="button"
               onClick={() => setActiveTab('setup')}
-              className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold transition-all cursor-pointer shrink-0"
+              className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold transition-all cursor-pointer shrink-0 font-sans"
             >
               Configure Webhook URL
             </button>
@@ -1083,10 +1083,10 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
               {/* Metric 1: Due Now */}
               <div className="glass-panel border border-border rounded-2xl p-4.5 shadow-2xs flex items-center justify-between">
                 <div>
-                  <span className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider block">Follow-up Due Now</span>
+                  <span className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider block font-sans">Follow-up Due Now</span>
                   <div className="flex items-baseline gap-2 mt-1">
-                    <span className="text-2xl font-black text-foreground tracking-tight">{metrics.dueCount}</span>
-                    <span className="text-[11px] text-amber-500 font-semibold">&gt;{metrics.inactivityHours}h inactive</span>
+                    <span className="text-4xl font-display font-semibold tabular-nums text-foreground tracking-tight">{metrics.dueCount}</span>
+                    <span className="text-[11px] text-amber-500 font-semibold font-sans">&gt;{metrics.inactivityHours}h inactive</span>
                   </div>
                 </div>
                 <div className="w-11 h-11 rounded-xl bg-amber-500/10 border border-amber-500/25 flex items-center justify-center text-amber-500 shrink-0">
@@ -1097,10 +1097,10 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
               {/* Metric 2: Monitored Pipeline */}
               <div className="glass-panel border border-border rounded-2xl p-4.5 shadow-2xs flex items-center justify-between">
                 <div>
-                  <span className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider block">Monitored Pipeline</span>
+                  <span className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider block font-sans">Monitored Pipeline</span>
                   <div className="flex items-baseline gap-2 mt-1">
-                    <span className="text-2xl font-black text-foreground tracking-tight">{metrics.queueTotal}</span>
-                    <span className="text-[11px] text-muted-foreground">leads tracked</span>
+                    <span className="text-4xl font-display font-semibold tabular-nums text-foreground tracking-tight">{metrics.queueTotal}</span>
+                    <span className="text-[11px] text-muted-foreground font-sans">leads tracked</span>
                   </div>
                 </div>
                 <div className="w-11 h-11 rounded-xl bg-primary/10 border border-primary/25 flex items-center justify-center text-primary shrink-0">
@@ -1111,10 +1111,10 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
               {/* Metric 3: Actions Executed */}
               <div className="glass-panel border border-border rounded-2xl p-4.5 shadow-2xs flex items-center justify-between">
                 <div>
-                  <span className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider block">Follow-up Actions Logged</span>
+                  <span className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider block font-sans">Follow-up Actions Logged</span>
                   <div className="flex items-baseline gap-2 mt-1">
-                    <span className="text-2xl font-black text-foreground tracking-tight">{metrics.totalActions}</span>
-                    <span className="text-[11px] text-emerald-500 font-semibold">{metrics.templateActions} templates, {metrics.callActions} calls</span>
+                    <span className="text-4xl font-display font-semibold tabular-nums text-foreground tracking-tight">{metrics.totalActions}</span>
+                    <span className="text-[11px] text-emerald-500 font-semibold font-sans">{metrics.templateActions} templates, {metrics.callActions} calls</span>
                   </div>
                 </div>
                 <div className="w-11 h-11 rounded-xl bg-emerald-500/10 border border-emerald-500/25 flex items-center justify-center text-emerald-500 shrink-0">
@@ -1125,10 +1125,10 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
               {/* Metric 4: Inactivity Window */}
               <div className="glass-panel border border-border rounded-2xl p-4.5 shadow-2xs flex items-center justify-between">
                 <div>
-                  <span className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider block">Inactivity Window</span>
+                  <span className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider block font-sans">Inactivity Window</span>
                   <div className="flex items-baseline gap-2 mt-1">
-                    <span className="text-2xl font-black text-foreground tracking-tight">{metrics.inactivityHours} Hours</span>
-                    <span className="text-[11px] text-muted-foreground">rolling reset</span>
+                    <span className="text-4xl font-display font-semibold tabular-nums text-foreground tracking-tight">{metrics.inactivityHours} Hours</span>
+                    <span className="text-[11px] text-muted-foreground font-sans">rolling reset</span>
                   </div>
                 </div>
                 <div className="w-11 h-11 rounded-xl bg-violet/10 border border-violet/25 flex items-center justify-center text-violet shrink-0">

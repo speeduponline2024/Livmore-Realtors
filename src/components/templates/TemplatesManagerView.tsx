@@ -156,10 +156,10 @@ export const TemplatesManagerView: React.FC<TemplatesManagerViewProps> = ({
             <span className="w-1.5 h-1.5 rounded-full bg-primary" />
             <span className="text-[10px] text-muted-foreground font-mono">Meta WhatsApp Cloud API</span>
           </div>
-          <h1 className="mt-1 text-3xl font-semibold md:text-4xl text-foreground tracking-tight flex items-center gap-3">
+          <h1 className="mt-1 text-2xl md:text-3xl font-display font-semibold text-foreground tracking-tight flex items-center gap-3">
             <span>WhatsApp Message Templates</span>
           </h1>
-          <p className="mt-1 text-xs text-muted-foreground">
+          <p className="mt-1 text-xs text-muted-foreground font-sans">
             Create pre-approved message templates with media headers, dynamic variables, and buttons for 24h re-engagement and automations.
           </p>
         </div>
@@ -302,35 +302,35 @@ export const TemplatesManagerView: React.FC<TemplatesManagerViewProps> = ({
       {/* KPI Stats Cards */}
       <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="glass-panel rounded-2xl p-4.5 border border-border bg-card/70 shadow-sm">
-          <span className="text-xs font-medium text-muted-foreground">Total Templates</span>
-          <p className="text-3xl font-semibold tabular-nums text-foreground mt-2">{totalCount}</p>
-          <span className="text-[10px] text-muted-foreground mt-1 block">Active across sales pipeline</span>
+          <span className="text-xs font-medium text-muted-foreground font-sans">Total Templates</span>
+          <p className="text-4xl font-display font-semibold tabular-nums text-foreground mt-2">{totalCount}</p>
+          <span className="text-[10px] text-muted-foreground mt-1 block font-sans">Active across sales pipeline</span>
         </div>
 
         <div className="glass-panel rounded-2xl p-4.5 border border-border bg-card/70 shadow-sm">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-muted-foreground">Approved by Meta</span>
+            <span className="text-xs font-medium text-muted-foreground font-sans">Approved by Meta</span>
             <CheckCircle2 className="w-4 h-4 text-emerald-500" />
           </div>
-          <p className="text-3xl font-semibold tabular-nums text-emerald-500 mt-2">{approvedCount}</p>
+          <p className="text-4xl font-display font-semibold tabular-nums text-emerald-500 mt-2">{approvedCount}</p>
           <span className="text-[10px] text-emerald-500/80 mt-1 block font-mono">Ready to dispatch</span>
         </div>
 
         <div className="glass-panel rounded-2xl p-4.5 border border-border bg-card/70 shadow-sm">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-muted-foreground">Under Meta Review</span>
+            <span className="text-xs font-medium text-muted-foreground font-sans">Under Meta Review</span>
             <Clock className="w-4 h-4 text-amber-500" />
           </div>
-          <p className="text-3xl font-semibold tabular-nums text-amber-400 mt-2">{pendingCount}</p>
+          <p className="text-4xl font-display font-semibold tabular-nums text-amber-400 mt-2">{pendingCount}</p>
           <span className="text-[10px] text-amber-500/80 mt-1 block font-mono">Pending verification</span>
         </div>
 
         <div className="glass-panel rounded-2xl p-4.5 border border-border bg-card/70 shadow-sm">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-muted-foreground">Rejected / Action Needed</span>
+            <span className="text-xs font-medium text-muted-foreground font-sans">Rejected / Action Needed</span>
             <AlertCircle className="w-4 h-4 text-destructive" />
           </div>
-          <p className="text-3xl font-semibold tabular-nums text-destructive mt-2">{rejectedCount}</p>
+          <p className="text-4xl font-display font-semibold tabular-nums text-destructive mt-2">{rejectedCount}</p>
           <span className="text-[10px] text-destructive/80 mt-1 block font-mono">Requires content edit</span>
         </div>
       </section>
