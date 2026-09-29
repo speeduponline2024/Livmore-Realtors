@@ -3,11 +3,16 @@ import {
   MessageSquare, 
   ChevronRight, 
   ChevronLeft, 
+  ChevronUp,
+  ChevronDown,
   Search, 
   Trash2,
   SlidersHorizontal,
+  ArrowUpDown,
+  GripVertical,
   X,
   Calendar,
+  Sparkles,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { cn, formatPhoneNumber } from '@/lib/utils';
@@ -38,6 +43,19 @@ export const CrmKanban: React.FC<CrmKanbanProps> = ({
   const [isLoading, setIsLoading] = useState(true);
   const [activeStageFilter, setActiveStageFilter] = useState<string | null>(null);
 
+  // Lead Card Drag & Drop State
+  const [draggedLead, setDraggedLead] = useState<CrmLead | null>(null);
+  const [dragOverStageId, setDragOverStageId] = useState<string | null>(null);
+  const justDraggedCardRef = useRef(false);
+
+  // Stage Column Drag & Drop Reordering State
+  const [draggedStage, setDraggedStage] = useState<CrmStage | null>(null);
+  const [draggedStageIndex, setDraggedStageIndex] = useState<number | null>(null);
+  const [dragOverStageIndex, setDragOverStageIndex] = useState<number | null>(null);
+  const [isReorderStagesModalOpen, setIsReorderStagesModalOpen] = useState(false);
+  const [draggedModalStageIndex, setDraggedModalStageIndex] = useState<number | null>(null);
+  const [dragOverModalStageIndex, setDragOverModalStageIndex] = useState<number | null>(null);
+
   // Horizontal Drag-to-Scroll Refs & State (click & drag anywhere on pipeline to scroll horizontally)
   const boardScrollRef = useRef<HTMLDivElement | null>(null);
   const chipsScrollRef = useRef<HTMLDivElement | null>(null);
@@ -52,9 +70,21 @@ export const CrmKanban: React.FC<CrmKanbanProps> = ({
 
   const handleMouseDownScroll = (e: React.MouseEvent<HTMLDivElement>, container: HTMLDivElement | null) => {
     if (!container || e.button !== 0) return;
-    // Do not hijack clicks on interactive inputs or buttons with explicit actions
-    const tag = (e.target as HTMLElement)?.tagName?.toLowerCase();
-    if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+    const target = e.target as HTMLElement;
+
+    // Do not hijack clicks or drags on interactive inputs, buttons, or draggable items (leads & stage headers)
+    if (
+      target.closest('[draggable="true"]') ||
+      target.closest('[data-draggable="true"]') ||
+      target.closest('[data-drag-handle="true"]') ||
+      target.closest('button') ||
+      target.closest('input') ||
+      target.closest('textarea') ||
+      target.closest('select') ||
+      target.closest('a')
+    ) {
+      return;
+    }
 
     dragStateRef.current = {
       isDown: true,
@@ -326,8 +356,13 @@ export const CrmKanban: React.FC<CrmKanbanProps> = ({
     }
   }, [leads]);
 
-  // Move lead to another stage
+  // Move lead to another stage (with optimistic update and user toast)
   const handleMoveStage = async (leadId: string, newStageId: string) => {
+    const targetStage = stages.find(s => s.id === newStageId);
+    const targetLead = leads.find(l => l.id === leadId);
+
+    if (!targetLead || targetLead.stage_id === newStageId) return;
+
     try {
       setLeads(prev =>
         prev.map(l => (l.id === leadId ? { ...l, stage_id: newStageId } : l))
@@ -337,19 +372,177 @@ export const CrmKanban: React.FC<CrmKanbanProps> = ({
         setSelectedLead(prev => prev ? { ...prev, stage_id: newStageId } : null);
       }
 
+      if (targetStage) {
+        const leadName = targetLead.contact?.name || targetLead.title || 'Lead';
+        toastSuccess(`Moved "${leadName}" to ${targetStage.name}`);
+      }
+
       await supabase
         .from('crm_leads')
         .update({ stage_id: newStageId, updated_at: new Date().toISOString() })
         .eq('id', leadId);
     } catch (err) {
       console.error('Error moving stage:', err);
+      toastError('Failed to move lead to new stage.');
       fetchData();
+    }
+  };
+
+  // Rearrange pipeline stages order and persist to crm_stages
+  const handleReorderStages = async (fromIndex: number, toIndex: number) => {
+    if (
+      fromIndex === toIndex ||
+      fromIndex < 0 ||
+      toIndex < 0 ||
+      fromIndex >= stages.length ||
+      toIndex >= stages.length
+    ) {
+      return;
+    }
+
+    const reordered = [...stages];
+    const [movedStage] = reordered.splice(fromIndex, 1);
+    reordered.splice(toIndex, 0, movedStage);
+
+    // Optimistic UI update
+    setStages(reordered);
+    toastSuccess(`Moved stage "${movedStage.name}" to position ${toIndex + 1}`);
+
+    try {
+      // Update each stage position in Supabase
+      const updates = reordered.map((stage, idx) =>
+        supabase
+          .from('crm_stages')
+          .update({ position: idx })
+          .eq('id', stage.id)
+      );
+      await Promise.all(updates);
+    } catch (err) {
+      console.error('Failed to update stage positions in database:', err);
+      toastError('Failed to save stage order.');
+      fetchData();
+    }
+  };
+
+  // Lead Card Drag & Drop Handlers
+  const handleLeadDragStart = (e: React.DragEvent, lead: CrmLead) => {
+    setDraggedLead(lead);
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('application/json', JSON.stringify({
+      type: 'lead',
+      leadId: lead.id,
+      fromStageId: lead.stage_id,
+    }));
+    e.dataTransfer.setData('text/plain', lead.id);
+  };
+
+  const handleLeadDragEnd = () => {
+    setDraggedLead(null);
+    setDragOverStageId(null);
+    justDraggedCardRef.current = true;
+    setTimeout(() => {
+      justDraggedCardRef.current = false;
+    }, 200);
+  };
+
+  // Stage Column Drag & Drop Reorder Handlers
+  const handleStageDragStart = (e: React.DragEvent, stage: CrmStage, index: number) => {
+    setDraggedStage(stage);
+    setDraggedStageIndex(index);
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('application/json', JSON.stringify({
+      type: 'stage',
+      stageId: stage.id,
+      fromIndex: index,
+    }));
+  };
+
+  const handleStageDragEnd = () => {
+    setDraggedStage(null);
+    setDraggedStageIndex(null);
+    setDragOverStageIndex(null);
+  };
+
+  const handleStageDragEnter = (e: React.DragEvent, stageId: string, stageIndex: number) => {
+    e.preventDefault();
+    if (draggedStageIndex !== null) {
+      if (dragOverStageIndex !== stageIndex) {
+        setDragOverStageIndex(stageIndex);
+      }
+    } else if (draggedLead) {
+      if (dragOverStageId !== stageId) {
+        setDragOverStageId(stageId);
+      }
+    }
+  };
+
+  const handleStageDragOver = (e: React.DragEvent, stageId: string, stageIndex: number) => {
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+
+    if (draggedStageIndex !== null) {
+      if (dragOverStageIndex !== stageIndex) {
+        setDragOverStageIndex(stageIndex);
+      }
+    } else if (draggedLead) {
+      if (dragOverStageId !== stageId) {
+        setDragOverStageId(stageId);
+      }
+    }
+  };
+
+  const handleStageDragLeave = (e: React.DragEvent, stageId: string) => {
+    const relatedTarget = e.relatedTarget as HTMLElement;
+    const currentColumn = e.currentTarget as HTMLElement;
+    if (!currentColumn.contains(relatedTarget)) {
+      if (dragOverStageId === stageId) {
+        setDragOverStageId(null);
+      }
+    }
+  };
+
+  const handleStageDrop = async (e: React.DragEvent, targetStageId: string, targetStageIndex: number) => {
+    e.preventDefault();
+    e.stopPropagation();
+
+    try {
+      const rawData = e.dataTransfer.getData('application/json');
+      const data = rawData ? JSON.parse(rawData) : null;
+
+      if (data?.type === 'lead') {
+        const { leadId, fromStageId } = data;
+        if (fromStageId !== targetStageId) {
+          await handleMoveStage(leadId, targetStageId);
+        }
+      } else if (data?.type === 'stage') {
+        const { fromIndex } = data;
+        if (typeof fromIndex === 'number' && fromIndex !== targetStageIndex) {
+          await handleReorderStages(fromIndex, targetStageIndex);
+        }
+      } else if (draggedLead) {
+        if (draggedLead.stage_id !== targetStageId) {
+          await handleMoveStage(draggedLead.id, targetStageId);
+        }
+      } else if (draggedStageIndex !== null && draggedStageIndex !== targetStageIndex) {
+        await handleReorderStages(draggedStageIndex, targetStageIndex);
+      }
+    } catch (err) {
+      console.error('Error handling drop on stage:', err);
+      if (draggedLead && draggedLead.stage_id !== targetStageId) {
+        await handleMoveStage(draggedLead.id, targetStageId);
+      }
+    } finally {
+      setDraggedLead(null);
+      setDragOverStageId(null);
+      setDraggedStage(null);
+      setDraggedStageIndex(null);
+      setDragOverStageIndex(null);
     }
   };
 
   // Open lead profile card & clear unread messages to stop glowing
   const handleCardClick = (lead: CrmLead) => {
-    if (dragStateRef.current.hasMoved) return;
+    if (dragStateRef.current.hasMoved || justDraggedCardRef.current) return;
     setSelectedLead(lead);
     if (lead.contact_id && unreadMap[lead.contact_id]) {
       setUnreadMap(prev => {
@@ -420,6 +613,16 @@ export const CrmKanban: React.FC<CrmKanbanProps> = ({
               </button>
             )}
           </div>
+
+          <button
+            type="button"
+            onClick={() => setIsReorderStagesModalOpen(true)}
+            className="flex items-center space-x-1.5 px-3 py-2 bg-card/70 hover:bg-accent border border-border hover:border-primary/40 text-foreground rounded-xl text-xs font-medium transition-all shadow-xs cursor-pointer shrink-0"
+            title="Rearrange CRM Pipeline Stages"
+          >
+            <ArrowUpDown className="w-3.5 h-3.5 text-primary" />
+            <span>Rearrange Stages</span>
+          </button>
 
           <button
             type="button"
@@ -542,22 +745,48 @@ export const CrmKanban: React.FC<CrmKanbanProps> = ({
               const stageStyle = getStageColorStyles(stage.slug, stage.color);
               const isHighlighted = activeStageFilter === stage.id;
               const isDimmed = activeStageFilter !== null && !isHighlighted;
+              const isLeadDragOver = Boolean(draggedLead && dragOverStageId === stage.id && draggedLead.stage_id !== stage.id);
+              const isStageBeingDragged = draggedStageIndex === stageIndex;
+              const isStageDragOver = Boolean(draggedStageIndex !== null && dragOverStageIndex === stageIndex && draggedStageIndex !== stageIndex);
 
               return (
                 <div
                   key={stage.id}
                   id={`stage-col-${stage.id}`}
                   data-stage-col="true"
+                  onDragOver={(e) => handleStageDragOver(e, stage.id, stageIndex)}
+                  onDragEnter={(e) => handleStageDragEnter(e, stage.id, stageIndex)}
+                  onDragLeave={(e) => handleStageDragLeave(e, stage.id)}
+                  onDrop={(e) => handleStageDrop(e, stage.id, stageIndex)}
                   className={cn(
-                    "w-80 flex flex-col glass-panel rounded-2xl p-3 transition-all shrink-0",
+                    "w-80 flex flex-col glass-panel rounded-2xl p-3 transition-all shrink-0 relative",
                     isHighlighted && "ring-2 ring-primary",
-                    isDimmed && "opacity-45 hover:opacity-100"
+                    isDimmed && "opacity-45 hover:opacity-100",
+                    isLeadDragOver && "ring-2 ring-offset-2 ring-offset-background shadow-xl scale-[1.01] transition-transform",
+                    isStageBeingDragged && "opacity-30 border-dashed border-2 border-primary scale-95",
+                    isStageDragOver && "ring-2 ring-primary border-primary bg-primary/5"
                   )}
+                  style={{
+                    borderColor: isLeadDragOver ? stageStyle.dot : undefined,
+                    boxShadow: isLeadDragOver ? `0 0 20px ${stageStyle.dot}30` : undefined,
+                  }}
                 >
                   {/* Stage Header */}
                   <div className="px-2 py-1.5 mb-2 group/header">
                     <div className="flex items-center justify-between">
-                      <div className="flex items-center space-x-2 min-w-0">
+                      <div className="flex items-center space-x-1.5 min-w-0">
+                        {/* Column Reorder Drag Handle */}
+                        <div
+                          draggable={true}
+                          data-drag-handle="true"
+                          onDragStart={(e) => handleStageDragStart(e, stage, stageIndex)}
+                          onDragEnd={handleStageDragEnd}
+                          className="cursor-grab active:cursor-grabbing p-1 -ml-1 text-muted-foreground/40 hover:text-foreground hover:bg-muted/70 rounded-md transition-colors shrink-0"
+                          title="Drag to rearrange stage column"
+                        >
+                          <GripVertical className="w-3.5 h-3.5" />
+                        </div>
+
                         <span
                           className="w-2.5 h-2.5 rounded-full shrink-0 shadow-2xs"
                           style={{ backgroundColor: stageStyle.dot }}
@@ -566,9 +795,40 @@ export const CrmKanban: React.FC<CrmKanbanProps> = ({
                           {stage.name}
                         </h3>
                       </div>
-                      <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-semibold text-muted-foreground tabular-nums border border-border shrink-0 ml-1.5 font-sans">
-                        {stageLeads.length}
-                      </span>
+
+                      <div className="flex items-center gap-1.5 shrink-0 ml-1.5">
+                        {/* Quick Move Column Left / Right Arrows on Hover */}
+                        <div className="opacity-0 group-hover/header:opacity-100 transition-opacity flex items-center bg-muted/80 rounded-lg p-0.5 border border-border/70 shadow-2xs">
+                          <button
+                            type="button"
+                            disabled={stageIndex === 0}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleReorderStages(stageIndex, stageIndex - 1);
+                            }}
+                            className="p-1 rounded text-muted-foreground hover:text-foreground disabled:opacity-20 disabled:hover:text-muted-foreground transition-colors cursor-pointer"
+                            title={stageIndex === 0 ? "First stage" : `Move left (before ${stages[stageIndex - 1]?.name})`}
+                          >
+                            <ChevronLeft className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={stageIndex === stages.length - 1}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleReorderStages(stageIndex, stageIndex + 1);
+                            }}
+                            className="p-1 rounded text-muted-foreground hover:text-foreground disabled:opacity-20 disabled:hover:text-muted-foreground transition-colors cursor-pointer"
+                            title={stageIndex === stages.length - 1 ? "Last stage" : `Move right (after ${stages[stageIndex + 1]?.name})`}
+                          >
+                            <ChevronRight className="w-3 h-3" />
+                          </button>
+                        </div>
+
+                        <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-semibold text-muted-foreground tabular-nums border border-border shrink-0 font-sans">
+                          {stageLeads.length}
+                        </span>
+                      </div>
                     </div>
                     {stage.description && (
                       <p className="mt-1 text-[11px] text-muted-foreground line-clamp-2 leading-relaxed" title={stage.description}>
@@ -583,30 +843,65 @@ export const CrmKanban: React.FC<CrmKanbanProps> = ({
                     onWheel={(e) => e.stopPropagation()}
                     className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden space-y-3 px-1 pt-1.5 pb-2"
                   >
+                    {/* Active Drop Target Banner when dragging a lead from another stage */}
+                    {isLeadDragOver && (
+                      <div
+                        className="rounded-2xl border-2 border-dashed p-3.5 flex flex-col items-center justify-center gap-1.5 transition-all animate-in fade-in zoom-in-95 duration-150"
+                        style={{
+                          borderColor: stageStyle.dot,
+                          backgroundColor: `${stageStyle.dot}14`,
+                        }}
+                      >
+                        <div className="flex items-center gap-1.5 font-bold text-xs" style={{ color: stageStyle.dot }}>
+                          <Sparkles className="w-3.5 h-3.5 animate-spin" />
+                          <span>Drop lead to move here</span>
+                        </div>
+                        <p className="text-[11px] text-muted-foreground text-center">
+                          Move to <span className="font-semibold text-foreground">{stage.name}</span>
+                        </p>
+                      </div>
+                    )}
+
+                    {stageLeads.length === 0 && !isLeadDragOver && (
+                      <div className="h-32 flex flex-col items-center justify-center rounded-2xl border border-dashed border-border/70 p-4 text-center bg-card/30">
+                        <p className="text-xs text-muted-foreground font-medium">No leads in this stage</p>
+                        <p className="text-[10px] text-muted-foreground/70 mt-1">Drag and drop a lead card here</p>
+                      </div>
+                    )}
+
                     {stageLeads.map((lead) => {
                       const contact = lead.contact;
                       const unreadCount = contact?.id ? (unreadMap[contact.id] || 0) : 0;
                       const hasUnread = unreadCount > 0;
+                      const isCardBeingDragged = draggedLead?.id === lead.id;
 
                       return (
                         <div
                           key={lead.id}
+                          draggable={!isDraggingBoard}
+                          data-draggable="true"
+                          onDragStart={(e) => handleLeadDragStart(e, lead)}
+                          onDragEnd={handleLeadDragEnd}
                           onClick={() => handleCardClick(lead)}
                           style={{
                             borderLeftColor: stageStyle.dot,
                             borderLeftWidth: '3.5px',
                           }}
                           className={cn(
-                            "group cursor-pointer rounded-2xl border border-border bg-card/70 p-3.5 shadow-xs backdrop-blur-md transition-all hover:-translate-y-0.5 hover:border-primary/50 relative",
+                            "group cursor-grab active:cursor-grabbing rounded-2xl border border-border bg-card/70 p-3.5 shadow-xs backdrop-blur-md transition-all hover:-translate-y-0.5 hover:border-primary/50 relative select-none",
                             selectedLead?.id === lead.id && "ring-2 ring-primary border-primary",
-                            hasUnread && "ring-2 ring-primary/60 border-primary shadow-md shadow-primary/10 animate-pulse"
+                            hasUnread && "ring-2 ring-primary/60 border-primary shadow-md shadow-primary/10 animate-pulse",
+                            isCardBeingDragged && "opacity-30 scale-[0.98] border-dashed border-primary shadow-inner"
                           )}
                         >
                           {/* Title & Priority Header */}
                           <div className="flex items-start justify-between gap-2">
-                            <h4 className="text-sm font-medium text-foreground line-clamp-1 flex-1" title={contact?.name || lead.title}>
-                              {contact?.name || lead.title}
-                            </h4>
+                            <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                              <GripVertical className="w-3 h-3 text-muted-foreground/30 group-hover:text-muted-foreground/70 shrink-0 transition-colors" />
+                              <h4 className="text-sm font-medium text-foreground line-clamp-1 truncate" title={contact?.name || lead.title}>
+                                {contact?.name || lead.title}
+                              </h4>
+                            </div>
                             <div className="flex items-center gap-1.5 shrink-0">
                               {hasUnread && (
                                 <button
@@ -636,13 +931,13 @@ export const CrmKanban: React.FC<CrmKanbanProps> = ({
                           </div>
 
                           {/* Phone Number */}
-                          <p className="text-[11px] text-muted-foreground mt-0.5 flex items-center gap-1 font-normal">
+                          <p className="text-[11px] text-muted-foreground mt-0.5 flex items-center gap-1 font-normal pl-4.5">
                             {formatPhoneNumber(contact?.phone_number || '')}
                           </p>
 
                           {/* Preferred Call Time Badge if set */}
                           {lead.preferred_call_time && (
-                            <div className="flex items-center space-x-1.5 mt-2 text-[10px] font-medium text-accent-foreground bg-accent border border-primary/25 px-2 py-0.5 rounded-lg w-fit shadow-2xs">
+                            <div className="flex items-center space-x-1.5 mt-2 ml-4.5 text-[10px] font-medium text-accent-foreground bg-accent border border-primary/25 px-2 py-0.5 rounded-lg w-fit shadow-2xs">
                               <Calendar className="w-3 h-3 text-primary shrink-0" />
                               <span>
                                 {new Date(lead.preferred_call_time).toLocaleString([], {
@@ -870,6 +1165,135 @@ export const CrmKanban: React.FC<CrmKanbanProps> = ({
         onConfirm={handleConfirmDeleteUniversalVariable}
         onCancel={() => setVarToDelete(null)}
       />
+
+      {/* REARRANGE STAGES MODAL */}
+      {isReorderStagesModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-xs p-4">
+          <div className="bg-card text-foreground rounded-2xl shadow-2xl border border-border w-full max-w-lg overflow-hidden flex flex-col animate-in fade-in zoom-in-95 duration-150 max-h-[85vh]">
+            {/* Modal Header */}
+            <div className="px-6 py-4 border-b border-border flex items-center justify-between bg-card/80">
+              <div>
+                <h3 className="text-sm font-bold text-foreground flex items-center gap-2">
+                  <ArrowUpDown className="w-4 h-4 text-primary" />
+                  <span>Rearrange Lead Pipeline Stages</span>
+                </h3>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  Drag rows or use the up/down arrows to reorder your CRM stages. Columns on the board update in real time.
+                </p>
+              </div>
+              <button
+                onClick={() => setIsReorderStagesModalOpen(false)}
+                className="p-1.5 text-muted-foreground hover:text-foreground rounded-lg hover:bg-muted transition-colors cursor-pointer"
+                title="Close"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Modal Body */}
+            <div className="p-6 overflow-y-auto space-y-2">
+              {stages.map((stage, idx) => {
+                const style = getStageColorStyles(stage.slug, stage.color);
+                const count = stageCounts[stage.id] || 0;
+                const isModalDragging = draggedModalStageIndex === idx;
+                const isModalDragOver = dragOverModalStageIndex === idx;
+
+                return (
+                  <div
+                    key={stage.id}
+                    draggable={true}
+                    onDragStart={(e) => {
+                      setDraggedModalStageIndex(idx);
+                      e.dataTransfer.effectAllowed = 'move';
+                      e.dataTransfer.setData('text/plain', String(idx));
+                    }}
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      if (dragOverModalStageIndex !== idx) {
+                        setDragOverModalStageIndex(idx);
+                      }
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      if (draggedModalStageIndex !== null && draggedModalStageIndex !== idx) {
+                        handleReorderStages(draggedModalStageIndex, idx);
+                      }
+                      setDraggedModalStageIndex(null);
+                      setDragOverModalStageIndex(null);
+                    }}
+                    onDragEnd={() => {
+                      setDraggedModalStageIndex(null);
+                      setDragOverModalStageIndex(null);
+                    }}
+                    className={cn(
+                      "flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl border transition-all cursor-grab active:cursor-grabbing select-none",
+                      isModalDragging
+                        ? "opacity-40 border-dashed border-primary bg-primary/10"
+                        : isModalDragOver
+                        ? "border-primary ring-1 ring-primary bg-accent"
+                        : "bg-muted/30 border-border hover:border-primary/40 hover:bg-card"
+                    )}
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                      <GripVertical className="w-4 h-4 text-muted-foreground/60 shrink-0" />
+                      <span className="w-5 h-5 rounded-full bg-muted border border-border flex items-center justify-center text-[10px] font-bold text-muted-foreground tabular-nums shrink-0">
+                        {idx + 1}
+                      </span>
+                      <span
+                        className="w-2.5 h-2.5 rounded-full shrink-0 shadow-2xs"
+                        style={{ backgroundColor: style.dot }}
+                      />
+                      <span className="text-xs font-semibold text-foreground truncate" title={stage.name}>
+                        {stage.name}
+                      </span>
+                      <span className="text-[10px] text-muted-foreground font-mono bg-muted/60 px-1.5 py-0.2 rounded border border-border shrink-0">
+                        {stage.slug}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <span className="text-[10px] font-medium text-muted-foreground bg-muted px-2 py-0.5 rounded-full border border-border tabular-nums mr-1">
+                        {count} {count === 1 ? 'lead' : 'leads'}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={idx === 0}
+                        onClick={() => handleReorderStages(idx, idx - 1)}
+                        className="p-1 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted disabled:opacity-25 transition-colors cursor-pointer"
+                        title="Move Up"
+                      >
+                        <ChevronUp className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={idx === stages.length - 1}
+                        onClick={() => handleReorderStages(idx, idx + 1)}
+                        className="p-1 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted disabled:opacity-25 transition-colors cursor-pointer"
+                        title="Move Down"
+                      >
+                        <ChevronDown className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Modal Footer */}
+            <div className="px-6 py-3 border-t border-border bg-card/80 flex items-center justify-between">
+              <p className="text-[11px] text-muted-foreground">
+                {stages.length} stages in active pipeline
+              </p>
+              <button
+                onClick={() => setIsReorderStagesModalOpen(false)}
+                className="px-4 py-1.5 bg-primary hover:bg-primary/90 text-primary-foreground rounded-xl text-xs font-bold transition-all shadow-xs cursor-pointer"
+              >
+                Done
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
     </div>
   );
