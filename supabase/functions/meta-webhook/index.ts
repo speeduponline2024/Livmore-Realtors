@@ -5,17 +5,273 @@ const corsHeaders = {
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
 };
 
-async function fetchMetaMediaUrl(mediaId: string, accessToken?: string): Promise<string | null> {
-  if (!mediaId || !accessToken) return null;
+let chatBucketReady = false;
+
+// Ensure storage bucket exists for permanent media storage
+async function ensureChatMediaBucket(supabase: any): Promise<string> {
+  if (chatBucketReady) return "chat-media";
   try {
-    const res = await fetch(`https://graph.facebook.com/v21.0/${mediaId}`, {
+    const { data: bucket, error: bucketErr } = await supabase.storage.getBucket("chat-media");
+    if (!bucket || bucketErr) {
+      const { error: createErr } = await supabase.storage.createBucket("chat-media", {
+        public: true,
+        fileSizeLimit: 52428800, // 50MB
+      });
+      if (createErr) {
+        console.warn("Could not create chat-media bucket, fallback to media bucket:", createErr.message);
+        return "media";
+      }
+    }
+    chatBucketReady = true;
+    return "chat-media";
+  } catch (err) {
+    console.warn("Bucket check exception, fallback to media bucket:", err);
+    return "media";
+  }
+}
+
+// Convert Uint8Array to Base64 in chunks
+function bufferToBase64(buffer: Uint8Array): string {
+  let binary = "";
+  const len = buffer.byteLength;
+  const chunkSize = 8192;
+  for (let i = 0; i < len; i += chunkSize) {
+    binary += String.fromCharCode.apply(
+      null,
+      buffer.subarray(i, Math.min(i + chunkSize, len)) as unknown as number[]
+    );
+  }
+  return btoa(binary);
+}
+
+// Download incoming media from Meta CDN using accessToken and save permanently in Supabase Storage
+async function downloadAndStoreMetaMedia(
+  supabase: any,
+  mediaId: string,
+  accessToken: string,
+  fallbackMimeType?: string,
+  originalFilename?: string
+): Promise<{ publicUrl: string | null; buffer: Uint8Array | null; mimeType: string }> {
+  if (!mediaId || !accessToken) {
+    return { publicUrl: null, buffer: null, mimeType: fallbackMimeType || "" };
+  }
+
+  try {
+    // 1. Query Meta Graph API for authenticated media URL
+    const metaRes = await fetch(`https://graph.facebook.com/v21.0/${mediaId}`, {
       headers: { Authorization: `Bearer ${accessToken}` },
     });
-    if (!res.ok) return null;
-    const data = await res.json();
-    return data.url || null;
+    if (!metaRes.ok) {
+      const errText = await metaRes.text();
+      console.error(`Meta media info fetch failed for id ${mediaId}: [${metaRes.status}] ${errText}`);
+      return { publicUrl: null, buffer: null, mimeType: fallbackMimeType || "" };
+    }
+
+    const metaData = await metaRes.json();
+    const downloadUrl = metaData.url;
+    const mimeType = metaData.mime_type || fallbackMimeType || "application/octet-stream";
+
+    if (!downloadUrl) {
+      console.error("Meta media info did not contain url:", metaData);
+      return { publicUrl: null, buffer: null, mimeType };
+    }
+
+    // 2. Fetch the binary data using Meta access token
+    const binRes = await fetch(downloadUrl, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    if (!binRes.ok) {
+      console.error(`Failed to download binary from Meta lookaside: [${binRes.status}]`);
+      return { publicUrl: null, buffer: null, mimeType };
+    }
+
+    const arrayBuffer = await binRes.arrayBuffer();
+    const uint8Array = new Uint8Array(arrayBuffer);
+
+    // 3. Resolve file extension
+    let ext = "";
+    if (originalFilename && originalFilename.includes(".")) {
+      ext = "." + originalFilename.split(".").pop();
+    } else {
+      const cleanMime = mimeType.split(";")[0].trim().toLowerCase();
+      const mimeMap: Record<string, string> = {
+        "image/jpeg": ".jpg",
+        "image/jpg": ".jpg",
+        "image/png": ".png",
+        "image/webp": ".webp",
+        "image/gif": ".gif",
+        "audio/ogg": ".ogg",
+        "audio/ogg; codecs=opus": ".ogg",
+        "audio/mpeg": ".mp3",
+        "audio/mp3": ".mp3",
+        "audio/amr": ".amr",
+        "audio/m4a": ".m4a",
+        "audio/aac": ".aac",
+        "audio/wav": ".wav",
+        "video/mp4": ".mp4",
+        "video/3gpp": ".3gp",
+        "video/quicktime": ".mov",
+        "application/pdf": ".pdf",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ".xlsx",
+      };
+      ext = mimeMap[cleanMime] || ".bin";
+    }
+
+    const fileName = `${Date.now()}_${mediaId.slice(-8)}${ext}`;
+    const filePath = `whatsapp/${fileName}`;
+
+    // 4. Ensure bucket
+    const bucketName = await ensureChatMediaBucket(supabase);
+
+    // 5. Upload to Supabase Storage
+    const { error: uploadErr } = await supabase.storage
+      .from(bucketName)
+      .upload(filePath, uint8Array, {
+        contentType: mimeType,
+        upsert: true,
+      });
+
+    if (uploadErr) {
+      console.error(`Failed uploading media to bucket ${bucketName}:`, uploadErr);
+      if (bucketName !== "media") {
+        const { error: fbErr } = await supabase.storage
+          .from("media")
+          .upload(filePath, uint8Array, {
+            contentType: mimeType,
+            upsert: true,
+          });
+        if (!fbErr) {
+          const { data: pubData } = supabase.storage.from("media").getPublicUrl(filePath);
+          return { publicUrl: pubData.publicUrl, buffer: uint8Array, mimeType };
+        }
+      }
+      return { publicUrl: null, buffer: uint8Array, mimeType };
+    }
+
+    const { data: pubData } = supabase.storage.from(bucketName).getPublicUrl(filePath);
+    return {
+      publicUrl: pubData.publicUrl,
+      buffer: uint8Array,
+      mimeType,
+    };
   } catch (err) {
-    console.error("Failed to fetch media url from Meta:", err);
+    console.error("downloadAndStoreMetaMedia error:", err);
+    return { publicUrl: null, buffer: null, mimeType: fallbackMimeType || "" };
+  }
+}
+
+// Transcribe audio / voice note using OpenAI Whisper API
+async function transcribeAudioWithWhisper(
+  audioBuffer: Uint8Array | null,
+  mimeType: string,
+  apiKey: string
+): Promise<string | null> {
+  if (!apiKey || !audioBuffer || audioBuffer.length === 0) return null;
+  try {
+    const cleanMime = mimeType.split(";")[0].trim() || "audio/ogg";
+    let ext = "ogg";
+    if (cleanMime.includes("mp4") || cleanMime.includes("m4a")) ext = "m4a";
+    else if (cleanMime.includes("mp3") || cleanMime.includes("mpeg")) ext = "mp3";
+    else if (cleanMime.includes("wav")) ext = "wav";
+
+    const formData = new FormData();
+    const audioBlob = new Blob([audioBuffer], { type: cleanMime });
+    formData.append("file", audioBlob, `voice_note.${ext}`);
+    formData.append("model", "whisper-1");
+    formData.append("prompt", "Real estate inquiry, property details, site visit, customer voice note.");
+
+    const res = await fetch("https://api.openai.com/v1/audio/transcriptions", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: formData,
+    });
+
+    if (!res.ok) {
+      const errText = await res.text();
+      console.error("Whisper transcription failed:", res.status, errText);
+      return null;
+    }
+
+    const result = await res.json();
+    return result.text?.trim() || null;
+  } catch (err) {
+    console.error("Error calling Whisper API:", err);
+    return null;
+  }
+}
+
+// Analyze image and extract text/OCR using OpenAI Vision (gpt-4o-mini)
+async function analyzeImageWithVision(
+  imageUrl: string | null,
+  imageBuffer: Uint8Array | null,
+  mimeType: string,
+  caption: string | undefined,
+  apiKey: string
+): Promise<string | null> {
+  if (!apiKey || (!imageUrl && !imageBuffer)) return null;
+  try {
+    const cleanMime = mimeType.split(";")[0].trim() || "image/jpeg";
+    let imagePayloadUrl = imageUrl;
+
+    // Use base64 data URL for fast direct ingestion if image is under 4MB
+    if (imageBuffer && imageBuffer.length > 0 && imageBuffer.length < 4 * 1024 * 1024) {
+      try {
+        const base64 = bufferToBase64(imageBuffer);
+        imagePayloadUrl = `data:${cleanMime};base64,${base64}`;
+      } catch (e) {
+        console.warn("Base64 conversion failed, falling back to public URL", e);
+      }
+    }
+
+    if (!imagePayloadUrl) return null;
+
+    const userPrompt = caption
+      ? `A WhatsApp client sent this image with caption: "${caption}". Please extract all visible text (OCR) and summarize what the image is (e.g., payment receipt, property photo, floor plan, cheque, ID card, document, screenshot). Keep your summary clear, accurate, and concise (1-3 sentences max).`
+      : `A WhatsApp client sent this image. Please extract all visible text (OCR) and summarize what the image is (e.g., payment receipt, property photo, floor plan, cheque, ID card, document, screenshot). Keep your summary clear, accurate, and concise (1-3 sentences max).`;
+
+    const res = await fetch("https://api.openai.com/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        model: "gpt-4o-mini",
+        max_tokens: 300,
+        temperature: 0.2,
+        messages: [
+          {
+            role: "system",
+            content:
+              "You are an AI assistant for a real estate CRM. When an image is received via WhatsApp, analyze it carefully. Extract any legible text (OCR). Summarize what the image is (e.g., payment receipt, property photo, floor plan, identity proof, site photo, cheque, screenshot) and highlight key details like amounts, names, addresses, or specifications concisely.",
+          },
+          {
+            role: "user",
+            content: [
+              { type: "text", text: userPrompt },
+              {
+                type: "image_url",
+                image_url: { url: imagePayloadUrl, detail: "auto" },
+              },
+            ],
+          },
+        ],
+      }),
+    });
+
+    if (!res.ok) {
+      const errText = await res.text();
+      console.error("OpenAI Vision failed:", res.status, errText);
+      return null;
+    }
+
+    const data = await res.json();
+    return data.choices?.[0]?.message?.content?.trim() || null;
+  } catch (err) {
+    console.error("Error calling OpenAI Vision API:", err);
     return null;
   }
 }
@@ -117,13 +373,23 @@ Deno.serve(async (req: Request) => {
         }
       }
 
-      // Fetch Meta access token for fetching media URLs if available
+      // Fetch Meta access token and OpenAI API key if available
       const { data: metaConfig } = await supabase
         .from("meta_settings")
         .select("access_token")
         .limit(1)
         .maybeSingle();
       const metaAccessToken = metaConfig?.access_token;
+
+      let openaiApiKey = Deno.env.get("OPENAI_API_KEY") || "";
+      if (!openaiApiKey) {
+        const { data: elSettings } = await supabase
+          .from("elevenlabs_settings")
+          .select("openai_api_key")
+          .limit(1)
+          .maybeSingle();
+        openaiApiKey = elSettings?.openai_api_key?.trim() || "";
+      }
 
       // Handle incoming messages
       if (value.messages && value.messages.length > 0) {
@@ -155,6 +421,8 @@ Deno.serve(async (req: Request) => {
           let mediaUrl: string | null = null;
           let mediaType: string | null = null;
           let messageType = msg.type || "text";
+          let audioTranscript: string | null = null;
+          let imageAnalysis: string | null = null;
 
           if (msg.type === "text") {
             body = msg.text?.body || "";
@@ -175,42 +443,121 @@ Deno.serve(async (req: Request) => {
             body = msg.button?.text || "[Quick Reply Button Clicked]";
             messageType = "button";
           } else if (msg.type === "image") {
-            body = msg.image?.caption || "📷 [Image]";
-            mediaType = msg.image?.mime_type || "image/jpeg";
             messageType = "image";
-            if (msg.image?.id) {
-              mediaUrl = await fetchMetaMediaUrl(msg.image.id, metaAccessToken);
+            mediaType = msg.image?.mime_type || "image/jpeg";
+            const caption = msg.image?.caption?.trim();
+
+            if (msg.image?.id && metaAccessToken) {
+              const stored = await downloadAndStoreMetaMedia(
+                supabase,
+                msg.image.id,
+                metaAccessToken,
+                mediaType
+              );
+              mediaUrl = stored.publicUrl;
+              if (stored.mimeType) mediaType = stored.mimeType;
+
+              // Send to OpenAI Vision for OCR and description
+              if (openaiApiKey && (stored.buffer || stored.publicUrl)) {
+                imageAnalysis = await analyzeImageWithVision(
+                  stored.publicUrl,
+                  stored.buffer,
+                  mediaType,
+                  caption,
+                  openaiApiKey
+                );
+              }
+            }
+
+            if (imageAnalysis) {
+              body = caption
+                ? `${caption}\n\n📷 [Image Analysis]: ${imageAnalysis}`
+                : `📷 [Image Analysis]: ${imageAnalysis}`;
+            } else {
+              body = caption || "📷 [Image]";
             }
           } else if (msg.type === "video") {
-            body = msg.video?.caption || "🎥 [Video]";
-            mediaType = msg.video?.mime_type || "video/mp4";
             messageType = "video";
-            if (msg.video?.id) {
-              mediaUrl = await fetchMetaMediaUrl(msg.video.id, metaAccessToken);
+            mediaType = msg.video?.mime_type || "video/mp4";
+            const caption = msg.video?.caption?.trim();
+
+            if (msg.video?.id && metaAccessToken) {
+              const stored = await downloadAndStoreMetaMedia(
+                supabase,
+                msg.video.id,
+                metaAccessToken,
+                mediaType
+              );
+              mediaUrl = stored.publicUrl;
+              if (stored.mimeType) mediaType = stored.mimeType;
+            }
+
+            body = caption ? `${caption} (🎥 Video)` : "🎥 [Video]";
+          } else if (msg.type === "audio") {
+            messageType = "audio";
+            mediaType = msg.audio?.mime_type || "audio/ogg";
+            const isVoice = !!msg.audio?.voice;
+
+            if (msg.audio?.id && metaAccessToken) {
+              const stored = await downloadAndStoreMetaMedia(
+                supabase,
+                msg.audio.id,
+                metaAccessToken,
+                mediaType
+              );
+              mediaUrl = stored.publicUrl;
+              if (stored.mimeType) mediaType = stored.mimeType;
+
+              // Transcribe voice note using OpenAI Whisper
+              if (openaiApiKey && stored.buffer) {
+                audioTranscript = await transcribeAudioWithWhisper(
+                  stored.buffer,
+                  mediaType,
+                  openaiApiKey
+                );
+              }
+            }
+
+            if (audioTranscript) {
+              body = `🎤 [Voice Note]: "${audioTranscript}"`;
+            } else {
+              body = isVoice ? "🎤 [Voice Note]" : "🎵 [Audio Message]";
             }
           } else if (msg.type === "document") {
-            const docName = msg.document?.filename || msg.document?.caption || "Document";
-            body = `📄 [Document] ${docName}`;
-            mediaType = msg.document?.mime_type || "application/pdf";
             messageType = "document";
-            if (msg.document?.id) {
-              mediaUrl = await fetchMetaMediaUrl(msg.document.id, metaAccessToken);
+            mediaType = msg.document?.mime_type || "application/pdf";
+            const docFilename = msg.document?.filename || "document.pdf";
+            const caption = msg.document?.caption?.trim();
+
+            if (msg.document?.id && metaAccessToken) {
+              const stored = await downloadAndStoreMetaMedia(
+                supabase,
+                msg.document.id,
+                metaAccessToken,
+                mediaType,
+                docFilename
+              );
+              mediaUrl = stored.publicUrl;
+              if (stored.mimeType) mediaType = stored.mimeType;
             }
-          } else if (msg.type === "audio") {
-            const isVoice = msg.audio?.voice;
-            body = isVoice ? "🎤 [Voice Note]" : "🎵 [Audio Message]";
-            mediaType = msg.audio?.mime_type || "audio/ogg";
-            messageType = "audio";
-            if (msg.audio?.id) {
-              mediaUrl = await fetchMetaMediaUrl(msg.audio.id, metaAccessToken);
-            }
+
+            body = caption ? `${caption} (📄 ${docFilename})` : `📄 [Document] ${docFilename}`;
           } else if (msg.type === "sticker") {
-            body = "🏷️ [Sticker]";
-            mediaType = msg.sticker?.mime_type || "image/webp";
             messageType = "sticker";
-            if (msg.sticker?.id) {
-              mediaUrl = await fetchMetaMediaUrl(msg.sticker.id, metaAccessToken);
+            mediaType = msg.sticker?.mime_type || "image/webp";
+
+            if (msg.sticker?.id && metaAccessToken) {
+              const stored = await downloadAndStoreMetaMedia(
+                supabase,
+                msg.sticker.id,
+                metaAccessToken,
+                mediaType
+              );
+              mediaUrl = stored.publicUrl;
+              if (stored.mimeType) mediaType = stored.mimeType;
             }
+
+            body = "🏷️ [Sticker]";
           } else if (msg.type === "location") {
             const loc = msg.location;
             const locName = loc?.name ? `${loc.name}: ` : "";
@@ -288,7 +635,12 @@ Deno.serve(async (req: Request) => {
             body: body,
             media_url: mediaUrl,
             media_type: mediaType,
-            raw_payload: msg,
+            raw_payload: {
+              ...msg,
+              media_url: mediaUrl,
+              transcript: audioTranscript || undefined,
+              ai_analysis: imageAnalysis || undefined,
+            },
             status: "delivered",
           });
 
@@ -354,6 +706,10 @@ Deno.serve(async (req: Request) => {
                       id: wamid,
                       type: msg.type,
                       body: body,
+                      media_url: mediaUrl,
+                      media_type: mediaType,
+                      transcript: audioTranscript || null,
+                      ai_analysis: imageAnalysis || null,
                       timestamp: msg.timestamp,
                     },
                   }),

@@ -18,7 +18,11 @@ import {
   FolderArchive,
   X,
   Bot,
-  User
+  User,
+  Maximize2,
+  Download,
+  Mic,
+  Image as ImageIcon
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { cn, formatPhoneNumber } from '@/lib/utils';
@@ -97,7 +101,19 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [pendingAttachment, setPendingAttachment] = useState<PendingAttachment | null>(null);
   const [isAttachMenuOpen, setIsAttachMenuOpen] = useState(false);
   const [isMediaPickerOpen, setIsMediaPickerOpen] = useState(false);
+  const [previewMedia, setPreviewMedia] = useState<{ url: string; title?: string } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // Close media preview on Escape key
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setPreviewMedia(null);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, []);
 
   const handleFileFromPc = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -877,28 +893,51 @@ export const ChatView: React.FC<ChatViewProps> = ({
                         )}
 
                         {/* Image Preview if available */}
-                        {msg.message_type === 'image' && msg.media_url && (
-                          <div className="mb-2 overflow-hidden rounded-xl border border-slate-200">
+                        {(msg.message_type === 'image' || msg.media_type?.startsWith('image/')) && msg.media_url && (
+                          <div 
+                            onClick={() => setPreviewMedia({ url: msg.media_url!, title: msg.body || 'WhatsApp Photo' })}
+                            className="mb-2 overflow-hidden rounded-xl border border-slate-200 dark:border-slate-800 relative group cursor-pointer shadow-xs bg-slate-900/5 max-w-sm"
+                          >
                             <img
                               src={msg.media_url}
                               alt="WhatsApp Attachment"
-                              className="max-h-60 w-full object-cover"
+                              className="max-h-72 w-full object-cover transition-transform duration-300 group-hover:scale-[1.02]"
                               loading="lazy"
                             />
+                            <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-2 text-white text-xs font-semibold backdrop-blur-[2px]">
+                              <Maximize2 className="w-4 h-4" />
+                              <span>Click to expand</span>
+                            </div>
                           </div>
                         )}
 
                         {/* Video Player if available */}
-                        {msg.message_type === 'video' && msg.media_url && (
-                          <div className="mb-2 overflow-hidden rounded-xl border border-slate-200">
-                            <video controls src={msg.media_url} className="max-h-60 w-full rounded-lg" />
+                        {(msg.message_type === 'video' || msg.media_type?.startsWith('video/')) && msg.media_url && (
+                          <div className="mb-2 overflow-hidden rounded-xl border border-slate-200 dark:border-slate-800 bg-black shadow-xs max-w-md">
+                            <video controls preload="metadata" src={msg.media_url} className="max-h-72 w-full rounded-xl" />
                           </div>
                         )}
 
                         {/* Audio Player if available */}
-                        {msg.message_type === 'audio' && msg.media_url && (
-                          <div className="mb-2">
-                            <audio controls src={msg.media_url} className="w-full h-8" />
+                        {(msg.message_type === 'audio' || msg.media_type?.startsWith('audio/')) && msg.media_url && (
+                          <div className="mb-2 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 shadow-2xs max-w-sm">
+                            <div className="flex items-center justify-between gap-2 mb-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                              <div className="flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400">
+                                <Mic className="w-3.5 h-3.5" />
+                                <span>{msg.body?.includes("🎤 [Voice Note]") ? "Voice Note" : "Audio Message"}</span>
+                              </div>
+                              <a 
+                                href={msg.media_url} 
+                                target="_blank" 
+                                rel="noopener noreferrer"
+                                download
+                                className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition-colors"
+                                title="Download Audio"
+                              >
+                                <Download className="w-3.5 h-3.5" />
+                              </a>
+                            </div>
+                            <audio controls src={msg.media_url} className="w-full h-8" preload="metadata" />
                           </div>
                         )}
 
@@ -918,20 +957,76 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
                         {/* Document Download Link if available */}
                         {msg.message_type === 'document' && msg.media_url && (
-                          <a
-                            href={msg.media_url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 px-2.5 py-1.5 rounded-lg border border-slate-200 mb-2 transition-colors"
-                          >
-                            <FileText className="w-3.5 h-3.5 text-slate-500" />
-                            <span className="truncate max-w-[200px]">Download Document</span>
-                            <ExternalLink className="w-3 h-3 text-slate-400" />
-                          </a>
+                          <div className="mb-2 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 shadow-2xs flex items-center justify-between gap-3 max-w-sm">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <div className="w-8 h-8 rounded-lg bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0 border border-rose-200/50">
+                                <FileText className="w-4 h-4" />
+                              </div>
+                              <div className="min-w-0">
+                                <p className="text-xs font-semibold text-slate-800 dark:text-slate-200 truncate">
+                                  {msg.body?.replace(/^📄\s*\[Document\]\s*/i, '') || "Document Attachment"}
+                                </p>
+                                <span className="text-[10px] text-slate-400 uppercase tracking-wider font-semibold">
+                                  {msg.media_type?.split('/')?.[1] || 'PDF'}
+                                </span>
+                              </div>
+                            </div>
+                            <a
+                              href={msg.media_url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 text-xs font-semibold text-primary hover:text-primary/80 bg-primary/10 hover:bg-primary/20 px-2.5 py-1.5 rounded-lg border border-primary/20 shrink-0 transition-colors"
+                            >
+                              <Download className="w-3.5 h-3.5" />
+                              <span>Open</span>
+                            </a>
+                          </div>
                         )}
 
-                        {/* Body Text */}
-                        <p className="whitespace-pre-wrap leading-relaxed">{msg.body}</p>
+                        {/* Body Text & AI Badges */}
+                        {(() => {
+                          if (!msg.body) return null;
+
+                          // 1. Voice Note with Whisper Transcript
+                          if (msg.body.startsWith('🎤 [Voice Note]: "') && msg.body.endsWith('"')) {
+                            const transcript = msg.body.slice('🎤 [Voice Note]: "'.length, -1);
+                            return (
+                              <div className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-xs">
+                                <div className="flex items-center gap-1.5 font-bold text-emerald-700 dark:text-emerald-400 text-[11px] mb-1">
+                                  <Sparkles className="w-3.5 h-3.5 text-emerald-600" />
+                                  <span>Whisper AI Voice Transcription</span>
+                                </div>
+                                <p className="text-slate-800 dark:text-slate-200 italic leading-relaxed">
+                                  &ldquo;{transcript}&rdquo;
+                                </p>
+                              </div>
+                            );
+                          }
+
+                          // 2. Image Analysis with OpenAI Vision
+                          if (msg.body.includes('📷 [Image Analysis]:')) {
+                            const parts = msg.body.split('📷 [Image Analysis]:');
+                            const caption = parts[0]?.trim();
+                            const analysis = parts[1]?.trim();
+
+                            return (
+                              <div className="space-y-1.5">
+                                {caption && <p className="whitespace-pre-wrap leading-relaxed">{caption}</p>}
+                                <div className="p-2.5 rounded-xl bg-purple-500/10 border border-purple-500/20 text-xs">
+                                  <div className="flex items-center gap-1.5 font-bold text-purple-700 dark:text-purple-400 text-[11px] mb-1">
+                                    <Sparkles className="w-3.5 h-3.5 text-purple-600" />
+                                    <span>OpenAI Vision Analysis & OCR</span>
+                                  </div>
+                                  <p className="text-slate-800 dark:text-slate-200 leading-relaxed font-normal">
+                                    {analysis}
+                                  </p>
+                                </div>
+                              </div>
+                            );
+                          }
+
+                          return <p className="whitespace-pre-wrap leading-relaxed">{msg.body}</p>;
+                        })()}
 
                         {/* Delivery Failure Reason Banner */}
                         {msg.status === 'failed' && (
@@ -1182,6 +1277,55 @@ export const ChatView: React.FC<ChatViewProps> = ({
         onClose={() => setIsMediaPickerOpen(false)}
         onSelect={handleSelectMediaFromLibrary}
       />
+
+      {/* Fullscreen Image / Media Lightbox Modal */}
+      {previewMedia && (
+        <div 
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-md p-4 animate-in fade-in duration-150"
+          onClick={() => setPreviewMedia(null)}
+        >
+          <div 
+            className="relative max-w-4xl max-h-[90vh] w-full flex flex-col items-center"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Top action bar */}
+            <div className="w-full flex items-center justify-between text-white pb-3 px-1">
+              <span className="text-xs font-medium text-slate-300 truncate max-w-md">
+                {previewMedia.title || "WhatsApp Media Attachment"}
+              </span>
+              <div className="flex items-center gap-2">
+                <a
+                  href={previewMedia.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  download
+                  className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white transition-colors cursor-pointer flex items-center gap-1.5 text-xs font-semibold px-2.5"
+                  title="Download full resolution"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Download</span>
+                </a>
+                <button
+                  onClick={() => setPreviewMedia(null)}
+                  className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white transition-colors cursor-pointer"
+                  title="Close (Esc)"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            {/* Image container */}
+            <div className="overflow-hidden rounded-2xl border border-white/15 bg-black/40 shadow-2xl flex items-center justify-center max-h-[80vh] w-full">
+              <img
+                src={previewMedia.url}
+                alt={previewMedia.title || "WhatsApp Image Preview"}
+                className="max-h-[80vh] max-w-full object-contain"
+              />
+            </div>
+          </div>
+        </div>
+      )}
 
     </div>
   );

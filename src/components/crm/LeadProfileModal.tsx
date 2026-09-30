@@ -1692,13 +1692,13 @@ export const LeadProfileModal: React.FC<LeadProfileModalProps> = ({
                         )}
 
                         {/* Image Attachment */}
-                        {msg.message_type === 'image' && msg.media_url && (
+                        {(msg.message_type === 'image' || msg.media_type?.startsWith('image/')) && msg.media_url && (
                           <div className="mb-1.5 overflow-hidden rounded-xl border border-black/10">
                             <a href={msg.media_url} target="_blank" rel="noopener noreferrer">
                               <img
                                 src={msg.media_url}
                                 alt="Attachment"
-                                className="max-h-48 w-full object-cover hover:opacity-95 transition-opacity"
+                                className="max-h-56 w-full object-cover hover:opacity-95 transition-opacity"
                                 loading="lazy"
                               />
                             </a>
@@ -1706,21 +1706,21 @@ export const LeadProfileModal: React.FC<LeadProfileModalProps> = ({
                         )}
 
                         {/* Video Attachment */}
-                        {msg.message_type === 'video' && msg.media_url && (
+                        {(msg.message_type === 'video' || msg.media_type?.startsWith('video/')) && msg.media_url && (
                           <div className="mb-1.5 overflow-hidden rounded-xl border border-black/10">
-                            <video controls src={msg.media_url} className="max-h-48 w-full rounded-lg" />
+                            <video controls src={msg.media_url} className="max-h-56 w-full rounded-lg" />
                           </div>
                         )}
 
                         {/* Audio Attachment */}
-                        {msg.message_type === 'audio' && msg.media_url && (
-                          <div className="mb-1.5">
+                        {(msg.message_type === 'audio' || msg.media_type?.startsWith('audio/')) && msg.media_url && (
+                          <div className="mb-1.5 p-2 rounded-xl bg-black/5 dark:bg-white/5 border border-black/10">
                             <audio controls src={msg.media_url} className="w-full h-8" />
                           </div>
                         )}
 
                         {/* Document Attachment */}
-                        {msg.message_type === 'document' && msg.media_url && (
+                        {(msg.message_type === 'document' || msg.media_type?.includes('pdf')) && msg.media_url && (
                           <a
                             href={msg.media_url}
                             target="_blank"
@@ -1751,7 +1751,46 @@ export const LeadProfileModal: React.FC<LeadProfileModalProps> = ({
                           </a>
                         )}
 
-                        {msg.body && <p className="whitespace-pre-wrap">{msg.body}</p>}
+                        {/* Body Text & AI Badges */}
+                        {(() => {
+                          if (!msg.body) return null;
+
+                          // 1. Voice Note with Whisper Transcript
+                          if (msg.body.startsWith('🎤 [Voice Note]: "') && msg.body.endsWith('"')) {
+                            const transcript = msg.body.slice('🎤 [Voice Note]: "'.length, -1);
+                            return (
+                              <div className="p-2 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-xs">
+                                <div className="flex items-center gap-1 font-bold text-emerald-700 dark:text-emerald-400 text-[10px] mb-0.5">
+                                  <Sparkles className="w-3 h-3 text-emerald-600" />
+                                  <span>Voice Note Transcript</span>
+                                </div>
+                                <p className="italic leading-relaxed">&ldquo;{transcript}&rdquo;</p>
+                              </div>
+                            );
+                          }
+
+                          // 2. Image Analysis with OpenAI Vision
+                          if (msg.body.includes('📷 [Image Analysis]:')) {
+                            const parts = msg.body.split('📷 [Image Analysis]:');
+                            const caption = parts[0]?.trim();
+                            const analysis = parts[1]?.trim();
+
+                            return (
+                              <div className="space-y-1">
+                                {caption && <p className="whitespace-pre-wrap">{caption}</p>}
+                                <div className="p-2 rounded-lg bg-purple-500/10 border border-purple-500/20 text-xs">
+                                  <div className="flex items-center gap-1 font-bold text-purple-700 dark:text-purple-400 text-[10px] mb-0.5">
+                                    <Sparkles className="w-3 h-3 text-purple-600" />
+                                    <span>Vision Analysis & OCR</span>
+                                  </div>
+                                  <p className="leading-relaxed font-normal">{analysis}</p>
+                                </div>
+                              </div>
+                            );
+                          }
+
+                          return <p className="whitespace-pre-wrap">{msg.body}</p>;
+                        })()}
 
                         {/* Delivery Failure Reason Banner */}
                         {msg.status === 'failed' && (
