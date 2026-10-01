@@ -467,34 +467,24 @@ export const ChatView: React.FC<ChatViewProps> = ({
     try {
       let finalMediaUrl = currentAttachment?.url;
 
-      // If attached from PC, upload to storage first
+      // If attached from PC, stream directly to Supabase storage (supports large video/audio/files)
       if (currentAttachment?.file && !finalMediaUrl) {
-        const base64Data = await new Promise<string>((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => resolve(reader.result as string);
-          reader.onerror = reject;
-          reader.readAsDataURL(currentAttachment.file!);
-        });
+        const cleanName = (currentAttachment.name || 'attachment').replace(/[^a-zA-Z0-9._-]/g, '_');
+        const filePath = `${Date.now()}_${cleanName}`;
 
-        const uploadRes = await fetch(`${import.meta.env.VITE_SUPABASE_URL || 'https://doucnsvarxdttarrxafg.supabase.co'}/functions/v1/automation-api`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${import.meta.env.VITE_SUPABASE_ANON_KEY}`,
-          },
-          body: JSON.stringify({
-            action: 'upload_media',
-            file_base64: base64Data,
-            file_name: currentAttachment.name,
-            file_type: currentAttachment.type,
-          }),
-        });
+        const { error: uploadErr } = await supabase.storage
+          .from('media')
+          .upload(filePath, currentAttachment.file, {
+            contentType: currentAttachment.type || 'application/octet-stream',
+            upsert: true,
+          });
 
-        const uploadData = await uploadRes.json();
-        if (!uploadRes.ok || !uploadData.success) {
-          throw new Error(uploadData.error || 'Failed to upload attachment');
+        if (uploadErr) {
+          throw new Error(uploadErr.message || 'Failed to upload attachment');
         }
-        finalMediaUrl = uploadData.url;
+
+        const { data: publicData } = supabase.storage.from('media').getPublicUrl(filePath);
+        finalMediaUrl = publicData.publicUrl;
       }
 
       const response = await fetch(`${import.meta.env.VITE_SUPABASE_URL || 'https://doucnsvarxdttarrxafg.supabase.co'}/functions/v1/automation-api`, {

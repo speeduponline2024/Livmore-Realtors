@@ -726,8 +726,9 @@ export const LeadProfileModal: React.FC<LeadProfileModalProps> = ({
       });
 
       // 1. Primary & Reliable Dispatch: Server-to-server via automation-api (guarantees pure application/json with no browser CORS downgrades)
+      let backendDispatched = false;
       try {
-        await fetch(`${import.meta.env.VITE_SUPABASE_URL || 'https://doucnsvarxdttarrxafg.supabase.co'}/functions/v1/automation-api`, {
+        const res = await fetch(`${import.meta.env.VITE_SUPABASE_URL || 'https://doucnsvarxdttarrxafg.supabase.co'}/functions/v1/automation-api`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -740,12 +741,15 @@ export const LeadProfileModal: React.FC<LeadProfileModalProps> = ({
             webhook_url: followupSettings.webhook_url,
           }),
         });
+        if (res.ok) {
+          backendDispatched = true;
+        }
       } catch (backendErr) {
         console.warn('Backend automation-api webhook dispatch notice:', backendErr);
       }
 
-      // 2. Direct browser dispatch fallback (without mode: 'no-cors' so Content-Type remains application/json)
-      if (followupSettings.webhook_url && followupSettings.webhook_url.trim()) {
+      // 2. Direct browser dispatch fallback (ONLY if backend dispatch failed with network error)
+      if (!backendDispatched && followupSettings.webhook_url && followupSettings.webhook_url.trim()) {
         try {
           await fetch(followupSettings.webhook_url.trim(), {
             method: 'POST',
@@ -753,7 +757,7 @@ export const LeadProfileModal: React.FC<LeadProfileModalProps> = ({
             body: JSON.stringify(followupPayload),
           });
         } catch {
-          // Direct browser fetch hit CORS or network boundary; backend edge function handled the delivery
+          // Direct browser fetch hit CORS or network boundary
         }
       }
 

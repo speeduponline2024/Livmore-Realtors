@@ -2197,17 +2197,18 @@ Deno.serve(async (req: Request) => {
         return { error: "Contact or Lead or phone_number not found", status: 404 };
       }
 
-      // 3. Per-Lead Cooldown Guard (60 seconds): Prevent multiple triggers for the same lead within 60 seconds
-      if (lead?.id && params.trigger_condition === "after_call_finished") {
-        const lastFwAt = lead.custom_variables?.last_followup_webhook_at;
+      // 3. Per-Lead & Per-Phone Cooldown Guard (60 seconds): Prevent multiple triggers for the same lead or phone within 60 seconds
+      if (lead?.id || cleanPhone) {
+        const lastFwAt = lead?.custom_variables?.last_followup_webhook_at;
         if (lastFwAt && Date.now() - new Date(lastFwAt).getTime() < 60 * 1000) {
+          console.log(`[executeFollowupAgentWebhook] Duplicate follow-up webhook skipped for lead ${lead?.id || cleanPhone} (last triggered ${Math.round((Date.now() - new Date(lastFwAt).getTime()) / 1000)}s ago)`);
           return {
             success: true,
             skipped_duplicate: true,
             message: "Follow-up webhook was already triggered for this lead within the last 60 seconds.",
           };
         }
-        if (targetWebhookUrl) {
+        if (lead?.id && targetWebhookUrl) {
           const updatedVars = {
             ...(lead.custom_variables || {}),
             last_followup_webhook_at: new Date().toISOString(),

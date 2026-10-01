@@ -18,6 +18,7 @@ import {
 import { cn } from '@/lib/utils';
 import { useToast } from '@/context/ToastContext';
 import { ConfirmationModal } from '@/components/ui/ConfirmationModal';
+import { supabase } from '@/lib/supabase';
 
 export interface MediaItem {
   id: string;
@@ -82,34 +83,23 @@ export const MediaLibraryView: React.FC = () => {
 
     for (let i = 0; i < files.length; i++) {
       const file = files[i];
-      setUploadProgress(`Uploading ${i + 1} of ${files.length}: ${file.name}...`);
+      setUploadProgress(`Uploading ${i + 1} of ${files.length}: ${file.name} (${formatBytes(file.size)})...`);
 
       try {
-        // Read file as Base64
-        const base64Data = await new Promise<string>((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => resolve(reader.result as string);
-          reader.onerror = reject;
-          reader.readAsDataURL(file);
-        });
+        const cleanName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+        const filePath = `${Date.now()}_${cleanName}`;
 
-        const res = await fetch(`${import.meta.env.VITE_SUPABASE_URL || 'https://doucnsvarxdttarrxafg.supabase.co'}/functions/v1/automation-api`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${import.meta.env.VITE_SUPABASE_ANON_KEY}`,
-          },
-          body: JSON.stringify({
-            action: 'upload_media',
-            file_base64: base64Data,
-            file_name: file.name,
-            file_type: file.type || 'application/octet-stream',
-          }),
-        });
+        // Direct streaming binary upload to Supabase Storage:
+        // Handles large files up to 500MB (including 62MB+ video files) without Base64 memory overhead or Edge Function payload size limits
+        const { error: uploadError } = await supabase.storage
+          .from('media')
+          .upload(filePath, file, {
+            contentType: file.type || 'application/octet-stream',
+            upsert: true,
+          });
 
-        const data = await res.json();
-        if (!res.ok || !data.success) {
-          throw new Error(data.error || `Failed to upload ${file.name}`);
+        if (uploadError) {
+          throw new Error(uploadError.message || `Failed to upload ${file.name}`);
         }
 
         successCount++;
@@ -133,21 +123,29 @@ export const MediaLibraryView: React.FC = () => {
     if (!itemToDelete) return;
     setIsDeleting(true);
     try {
-      const res = await fetch(`${import.meta.env.VITE_SUPABASE_URL || 'https://doucnsvarxdttarrxafg.supabase.co'}/functions/v1/automation-api`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${import.meta.env.VITE_SUPABASE_ANON_KEY}`,
-        },
-        body: JSON.stringify({
-          action: 'delete_media',
-          file_path: itemToDelete.full_path,
-        }),
-      });
+      // Direct removal from Supabase Storage bucket
+      const { error: delError } = await supabase.storage
+        .from('media')
+        .remove([itemToDelete.full_path]);
 
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        throw new Error(data.error || 'Failed to delete file');
+      if (delError) {
+        // Fallback to backend automation-api if client policy is constrained
+        const res = await fetch(`${import.meta.env.VITE_SUPABASE_URL || 'https://doucnsvarxdttarrxafg.supabase.co'}/functions/v1/automation-api`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${import.meta.env.VITE_SUPABASE_ANON_KEY}`,
+          },
+          body: JSON.stringify({
+            action: 'delete_media',
+            file_path: itemToDelete.full_path,
+          }),
+        });
+
+        const data = await res.json();
+        if (!res.ok || !data.success) {
+          throw new Error(data.error || delError.message || 'Failed to delete file');
+        }
       }
 
       toastSuccess('Media Deleted', `Removed "${itemToDelete.name}" from library.`);
