@@ -126,11 +126,15 @@ Deno.serve(async (req: Request) => {
       s === "y" ||
       s === "yes, yes" ||
       s === "yes yes" ||
+      s === "sent" ||
+      s === "send" ||
       s === "true" ||
       s === "1" ||
       s.startsWith("yes") ||
+      s.startsWith("sent") ||
       s.includes("send brochure") ||
-      s.includes("presentation")
+      s.includes("presentation") ||
+      s.includes("sent")
     );
   }
 
@@ -3353,8 +3357,10 @@ Deno.serve(async (req: Request) => {
         // Check if brochure request was included
         const rawBrochureReq = body.brochure || body.send_brochure || body.brochure_requested || body.presentation;
         if (rawBrochureReq && isAffirmativeBrochureRequest(rawBrochureReq)) {
-          mergedVars.brochure = "Yes";
-          mergedVars.send_brochure = "Yes";
+          const valStr = String(rawBrochureReq).trim().toLowerCase();
+          const brochureSavedVal = valStr.includes("sent") ? "Sent" : "Yes";
+          mergedVars.brochure = brochureSavedVal;
+          mergedVars.send_brochure = brochureSavedVal;
           const bPhone = cleanPhone || contact?.phone_number;
           if (bPhone) {
             console.log(`[process_followup_action] Dispatching brochure PDF to ${bPhone}...`);
@@ -3601,8 +3607,10 @@ Deno.serve(async (req: Request) => {
         } else if (isBrochureKey) {
           if (!isEmptyValue(val)) {
             if (isAffirmativeBrochureRequest(val)) {
-              existingCustomVars.brochure = "Yes";
-              existingCustomVars.send_brochure = "Yes";
+              const valStr = String(val).trim().toLowerCase();
+              const brochureSavedVal = valStr.includes("sent") ? "Sent" : "Yes";
+              existingCustomVars.brochure = brochureSavedVal;
+              existingCustomVars.send_brochure = brochureSavedVal;
               shouldSendBrochure = true;
             } else {
               existingCustomVars[key] = val;

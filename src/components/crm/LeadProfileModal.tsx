@@ -569,11 +569,24 @@ export const LeadProfileModal: React.FC<LeadProfileModalProps> = ({
         if (v === true || v === 1) return true;
         if (!v) return false;
         const s = String(v).trim().toLowerCase();
-        return s === 'yes' || s === 'y' || s === 'yes, yes' || s === 'yes yes' || s === 'true' || s === '1' || s.startsWith('yes');
+        return (
+          s === 'yes' ||
+          s === 'y' ||
+          s === 'yes, yes' ||
+          s === 'yes yes' ||
+          s === 'sent' ||
+          s === 'send' ||
+          s === 'true' ||
+          s === '1' ||
+          s.startsWith('yes') ||
+          s.startsWith('sent') ||
+          s.includes('sent')
+        );
       };
 
       if (isAffirmative(brochureCandidate)) {
-        varsToSave.brochure = 'Yes';
+        const valStr = String(brochureCandidate).trim().toLowerCase();
+        varsToSave.brochure = valStr.includes('sent') ? 'Sent' : 'Yes';
       }
 
       const shouldTriggerBrochure = isAffirmative(brochureCandidate) && !isAffirmative(prevBrochure);

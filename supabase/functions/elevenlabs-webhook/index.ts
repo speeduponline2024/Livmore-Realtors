@@ -52,11 +52,15 @@ function isAffirmativeBrochureRequest(val: unknown): boolean {
     s === "y" ||
     s === "yes, yes" ||
     s === "yes yes" ||
+    s === "sent" ||
+    s === "send" ||
     s === "true" ||
     s === "1" ||
     s.startsWith("yes") ||
+    s.startsWith("sent") ||
     s.includes("send brochure") ||
-    s.includes("presentation")
+    s.includes("presentation") ||
+    s.includes("sent")
   );
 }
 
@@ -603,8 +607,10 @@ Deno.serve(async (req: Request) => {
                             extractedDataPoints.presentation ||
                             extractedDataPoints.sales_presentation;
         if (rawBrochure && isAffirmativeBrochureRequest(rawBrochure)) {
-          extractedDataPoints.brochure = "Yes";
-          extractedDataPoints.send_brochure = "Yes";
+          const valStr = String(rawBrochure).trim().toLowerCase();
+          const brochureSavedVal = valStr.includes("sent") ? "Sent" : "Yes";
+          extractedDataPoints.brochure = brochureSavedVal;
+          extractedDataPoints.send_brochure = brochureSavedVal;
           const brochurePhone = toNumber || "";
           if (brochurePhone) {
             console.log(`[elevenlabs-webhook] Triggering brochure auto-delivery to ${brochurePhone}...`);

@@ -174,7 +174,7 @@ export const TemplateMappingModal: React.FC<TemplateMappingModalProps> = ({
       { value: 'site_visit_time', label: 'Site Visit Full DateTime (e.g. 2026-10-04 12:00:00)', badge: 'Site Visit', colorDot: '#8b5cf6' },
 
       // Brochure Request Variable
-      { value: 'brochure', label: 'Brochure / Presentation (e.g. Yes)', badge: 'Brochure', colorDot: '#f59e0b' },
+      { value: 'brochure', label: 'Brochure / Presentation (e.g. Yes / Sent)', badge: 'Brochure', colorDot: '#f59e0b' },
     ];
 
     // Add universal CRM variables
