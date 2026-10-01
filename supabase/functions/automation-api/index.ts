@@ -266,6 +266,116 @@ Deno.serve(async (req: Request) => {
     return null;
   }
 
+  // Helper: Cache for Meta template body texts
+  const templateBodyCache: Record<string, string> = {};
+
+  // Helper: Fetch and resolve full template body with variable substitutions
+  async function resolveTemplateFullText(
+    wabaId: string | null | undefined,
+    accessToken: string | null | undefined,
+    templateName: string,
+    variables: Record<string, unknown> | Array<unknown> | null | undefined,
+    fallbackText?: string
+  ): Promise<string> {
+    if (!templateName) return fallbackText || "";
+    let templateBody: string | null = templateBodyCache[templateName] || null;
+
+    if (!templateBody && wabaId && accessToken) {
+      try {
+        const url = `https://graph.facebook.com/v21.0/${wabaId}/message_templates?name=${encodeURIComponent(templateName)}`;
+        const res = await fetch(url, { headers: { Authorization: `Bearer ${accessToken}` } });
+        if (res.ok) {
+          const data = await res.json();
+          const tpl = data.data?.[0];
+          const bodyComp = tpl?.components?.find((c: any) => c.type === "BODY");
+          if (bodyComp?.text) {
+            templateBody = bodyComp.text;
+            templateBodyCache[templateName] = bodyComp.text;
+          }
+        }
+      } catch (e) {
+        console.error(`[resolveTemplateFullText] Error fetching template body for ${templateName}:`, e);
+      }
+    }
+
+    if (!templateBody) {
+      return fallbackText || `[Template: ${templateName}]`;
+    }
+
+    let rendered = templateBody;
+    if (Array.isArray(variables)) {
+      variables.forEach((val, idx) => {
+        const placeholder = new RegExp(`\\{\\{${idx + 1}\\}\\}`, "g");
+        rendered = rendered.replace(placeholder, String(val ?? ""));
+      });
+    } else if (typeof variables === "object" && variables !== null) {
+      Object.keys(variables).forEach((k) => {
+        const placeholder = new RegExp(`\\{\\{${k}\\}\\}`, "g");
+        rendered = rendered.replace(placeholder, String((variables as Record<string, unknown>)[k] ?? ""));
+      });
+    }
+
+    // Clean up any remaining unpopulated {{n}} placeholders
+    rendered = rendered.replace(/\{\{\d+\}\}/g, "").trim();
+    return rendered || fallbackText || `[Template: ${templateName}]`;
+  }
+
+  // Helper: Append outbound message or template to n8n_chat_histories in LangChain format
+  async function appendToN8nChatHistory(
+    supabaseClient: any,
+    phoneNumber: string,
+    content: string
+  ): Promise<void> {
+    try {
+      const cleanSessionId = String(phoneNumber || "").replace(/\D/g, "");
+      if (!cleanSessionId || !content || !content.trim()) return;
+
+      const trimmedContent = content.trim();
+
+      // Check recent entries to prevent double-inserting if n8n or another worker already logged it
+      const { data: recent } = await supabaseClient
+        .from("n8n_chat_histories")
+        .select("id, message")
+        .eq("session_id", cleanSessionId)
+        .order("id", { ascending: false })
+        .limit(3);
+
+      const isDuplicate = recent?.some((r: any) => {
+        const msgContent = r?.message?.content;
+        return typeof msgContent === "string" && msgContent.trim() === trimmedContent;
+      });
+
+      if (isDuplicate) {
+        console.log(`[appendToN8nChatHistory] Message already exists in n8n_chat_histories for ${cleanSessionId}. Skipping.`);
+        return;
+      }
+
+      const payload = {
+        type: "ai",
+        content: trimmedContent,
+        tool_calls: [],
+        additional_kwargs: {},
+        response_metadata: {},
+        invalid_tool_calls: [],
+      };
+
+      const { error } = await supabaseClient
+        .from("n8n_chat_histories")
+        .insert({
+          session_id: cleanSessionId,
+          message: payload,
+        });
+
+      if (error) {
+        console.error(`[appendToN8nChatHistory] Error inserting for ${cleanSessionId}:`, error);
+      } else {
+        console.log(`[appendToN8nChatHistory] Synced AI message to n8n_chat_histories for ${cleanSessionId}`);
+      }
+    } catch (err) {
+      console.error("[appendToN8nChatHistory] Exception:", err);
+    }
+  }
+
   // Helper: Dispatch Arcadia Brochure PDF document via Meta WhatsApp Cloud API
   async function sendBrochurePdfToLead(
     supabaseClient: any,
@@ -439,6 +549,13 @@ Deno.serve(async (req: Request) => {
             last_message_at: now,
           })
           .eq("id", convId);
+
+        // Sync brochure dispatch to n8n_chat_histories
+        await appendToN8nChatHistory(
+          supabaseClient,
+          cleanPhone,
+          `📎 ${BROCHURE_FILENAME}`
+        );
       }
 
       if (leadId) {
@@ -1393,6 +1510,13 @@ Deno.serve(async (req: Request) => {
         .select()
         .single();
 
+      // Sync manual sent message to n8n_chat_histories so n8n AI agent treats it as AI message
+      await appendToN8nChatHistory(
+        supabase,
+        cleanPhone,
+        message || filename || `Sent ${waMediaType}`
+      );
+
       return new Response(JSON.stringify({ success: true, message: savedMsg, meta: metaData }), {
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
@@ -1909,6 +2033,17 @@ Deno.serve(async (req: Request) => {
         })
         .select()
         .single();
+
+      // Resolve full template text and sync to n8n_chat_histories
+      const fullTemplateText = await resolveTemplateFullText(
+        metaSettings?.waba_id,
+        metaSettings?.access_token,
+        template_name,
+        body.variables || null,
+        renderedBodyText
+      );
+      const n8nTplContent = `Template Name - ${template_name}\nTemplate Message - ${fullTemplateText}`;
+      await appendToN8nChatHistory(supabase, cleanPhone, n8nTplContent);
 
       return new Response(JSON.stringify({ 
         success: true, 
@@ -3133,13 +3268,24 @@ Deno.serve(async (req: Request) => {
             }
 
             if (convId) {
+              let fullTemplateText = `[Template: ${template_name}]`;
+              if (isSuccess) {
+                fullTemplateText = await resolveTemplateFullText(
+                  metaSettings?.waba_id,
+                  accessToken,
+                  template_name,
+                  rawVars || null,
+                  `[Template: ${template_name}]`
+                );
+              }
+
               await supabase.from("messages").insert({
                 conversation_id: convId,
                 contact_id: contact.id,
                 direction: "outbound",
                 message_type: "template",
                 template_name: template_name,
-                body: `[Template: ${template_name}]`,
+                body: isSuccess ? `[Template: ${template_name}]\n${fullTemplateText}` : `[Template: ${template_name}]`,
                 template_data: {
                   template_name,
                   language_code: executionResult.matched_language || preferredLang,
@@ -3154,6 +3300,11 @@ Deno.serve(async (req: Request) => {
                 sender_type: "agent",
                 meta_message_id: metaMsgId,
               });
+
+              if (isSuccess) {
+                const n8nTplContent = `Template Name - ${template_name}\nTemplate Message - ${fullTemplateText}`;
+                await appendToN8nChatHistory(supabase, String(contact.phone_number), n8nTplContent);
+              }
             }
           } catch (mErr: any) {
             executionResult.meta_error = mErr.message;
