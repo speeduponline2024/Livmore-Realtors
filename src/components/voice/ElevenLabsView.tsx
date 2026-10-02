@@ -364,14 +364,8 @@ export const ElevenLabsView: React.FC<ElevenLabsViewProps> = ({ onOpenLead }) =>
     };
   }, []);
 
-  // Automatic Background Call Dispatcher (runs every 30s when auto-calling is enabled)
-  useEffect(() => {
-    if (!isAutoCall) return;
-    const interval = setInterval(() => {
-      handleDispatchDueCalls(false);
-    }, 30000);
-    return () => clearInterval(interval);
-  }, [isAutoCall]);
+  // Note: Automatic Background Call Dispatcher is handled globally in App.tsx (every 3 minutes)
+  // to avoid redundant invocations and conserve Supabase log ingestion quota.
 
   const toggleMappedVariable = (key: string) => {
     setMappedVariables(prev => {

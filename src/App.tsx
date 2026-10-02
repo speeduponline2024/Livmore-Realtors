@@ -153,7 +153,19 @@ export function App() {
       })
       .subscribe();
 
-    const runCallAndFollowupDispatcher = async () => {
+    let lastDispatcherRun = 0;
+    const runCallAndFollowupDispatcher = async (force = false) => {
+      // Don't run background polling if tab is hidden / minimized
+      if (typeof document !== 'undefined' && document.hidden) {
+        return;
+      }
+      const now = Date.now();
+      // Throttle: don't run more often than once per 60 seconds unless forced
+      if (!force && now - lastDispatcherRun < 60000) {
+        return;
+      }
+      lastDispatcherRun = now;
+
       try {
         let localWebhookUrl = '';
         try {
@@ -182,12 +194,21 @@ export function App() {
       }
     };
 
-    runCallAndFollowupDispatcher();
-    const callDispatcherInterval = setInterval(runCallAndFollowupDispatcher, 30000);
+    runCallAndFollowupDispatcher(true);
+    // Poll every 3 minutes (180,000 ms) instead of 30 seconds to drastically reduce log ingestion and invocations
+    const callDispatcherInterval = setInterval(() => runCallAndFollowupDispatcher(false), 180000);
+
+    const handleVisibilityChange = () => {
+      if (typeof document !== 'undefined' && !document.hidden) {
+        runCallAndFollowupDispatcher(false);
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
 
     return () => {
       supabase.removeChannel(sub);
       clearInterval(callDispatcherInterval);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
   }, [currentUser]);
 
