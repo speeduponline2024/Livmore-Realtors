@@ -153,18 +153,24 @@ export function App() {
       })
       .subscribe();
 
-    let lastDispatcherRun = 0;
+    const DISPATCHER_STORAGE_KEY = 'livmore_last_dispatcher_run_ts';
     const runCallAndFollowupDispatcher = async (force = false) => {
       // Don't run background polling if tab is hidden / minimized
       if (typeof document !== 'undefined' && document.hidden) {
         return;
       }
       const now = Date.now();
-      // Throttle: don't run more often than once per 60 seconds unless forced
-      if (!force && now - lastDispatcherRun < 60000) {
+      const storedLastRun = Number(localStorage.getItem(DISPATCHER_STORAGE_KEY) || 0);
+
+      // Multi-tab coordination:
+      // Even if force=true (e.g. tab mounting), ensure no other tab ran within the last 45 seconds.
+      // Routine interval requires at least 120 seconds between runs across all tabs.
+      if (now - storedLastRun < (force ? 45000 : 120000)) {
         return;
       }
-      lastDispatcherRun = now;
+
+      // Immediately write the lock timestamp in localStorage so other concurrent tabs waking up abort immediately
+      localStorage.setItem(DISPATCHER_STORAGE_KEY, String(now));
 
       try {
         let localWebhookUrl = '';

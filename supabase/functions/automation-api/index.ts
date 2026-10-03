@@ -1888,6 +1888,33 @@ Deno.serve(async (req: Request) => {
         convId = newConv?.id;
       }
 
+      // 1.5 De-duplication Guard (60 seconds) for template send
+      if (contact?.id && !body.force) {
+        const sixtySecsAgo = new Date(Date.now() - 60 * 1000).toISOString();
+        const { data: recentTemplate } = await supabase
+          .from("messages")
+          .select("id, created_at, status")
+          .eq("contact_id", contact.id)
+          .eq("direction", "outbound")
+          .or(`template_name.eq.${template_name},body.ilike.%[Template: ${template_name}]%`)
+          .gte("created_at", sixtySecsAgo)
+          .limit(1)
+          .maybeSingle();
+
+        if (recentTemplate) {
+          console.log(`[send_template] Duplicate template '${template_name}' skipped for ${cleanPhone} (already sent at ${recentTemplate.created_at})`);
+          return new Response(JSON.stringify({
+            success: true,
+            skipped_duplicate: true,
+            message: `Template '${template_name}' was already sent to ${cleanPhone} within the last 60 seconds.`,
+            meta_message_id: recentTemplate.id,
+          }), {
+            status: 200,
+            headers: { ...corsHeaders, "Content-Type": "application/json" },
+          });
+        }
+      }
+
       let metaRes: any = null;
       let metaData: any = null;
       let matchedLang = preferredLang;
@@ -2197,26 +2224,54 @@ Deno.serve(async (req: Request) => {
         return { error: "Contact or Lead or phone_number not found", status: 404 };
       }
 
-      // 3. Per-Lead & Per-Phone Cooldown Guard (60 seconds): Prevent multiple triggers for the same lead or phone within 60 seconds
+      // 3. Per-Lead & Per-Phone Cooldown Guard (120 seconds): Prevent multiple triggers for the same lead or phone within 120 seconds
       if (lead?.id || cleanPhone) {
-        const lastFwAt = lead?.custom_variables?.last_followup_webhook_at;
-        if (lastFwAt && Date.now() - new Date(lastFwAt).getTime() < 60 * 1000) {
+        // Query freshest custom_variables from DB to eliminate race conditions from stale in-memory lead objects
+        let currentVars = lead?.custom_variables || {};
+        if (lead?.id) {
+          const { data: freshLead } = await supabase
+            .from("crm_leads")
+            .select("custom_variables")
+            .eq("id", lead.id)
+            .maybeSingle();
+          if (freshLead?.custom_variables) {
+            currentVars = freshLead.custom_variables;
+          }
+        }
+
+        const lastFwAt = currentVars?.last_followup_webhook_at;
+        if (lastFwAt && Date.now() - new Date(lastFwAt).getTime() < 120 * 1000) {
           console.log(`[executeFollowupAgentWebhook] Duplicate follow-up webhook skipped for lead ${lead?.id || cleanPhone} (last triggered ${Math.round((Date.now() - new Date(lastFwAt).getTime()) / 1000)}s ago)`);
           return {
             success: true,
             skipped_duplicate: true,
-            message: "Follow-up webhook was already triggered for this lead within the last 60 seconds.",
+            message: "Follow-up webhook was already triggered for this lead within the last 120 seconds.",
           };
         }
+
         if (lead?.id && targetWebhookUrl) {
           const updatedVars = {
-            ...(lead.custom_variables || {}),
+            ...currentVars,
             last_followup_webhook_at: new Date().toISOString(),
           };
-          await supabase
+          const sixtySecsAgo = new Date(Date.now() - 60 * 1000).toISOString();
+          // Atomically claim the webhook execution lock in PostgreSQL
+          const { data: claimedRow } = await supabase
             .from("crm_leads")
             .update({ custom_variables: updatedVars })
-            .eq("id", lead.id);
+            .eq("id", lead.id)
+            .or(`custom_variables->>last_followup_webhook_at.is.null,custom_variables->>last_followup_webhook_at.lte.${sixtySecsAgo}`)
+            .select("id")
+            .maybeSingle();
+
+          if (!claimedRow) {
+            console.log(`[executeFollowupAgentWebhook] Concurrent request already claimed follow-up webhook lock for lead ${lead.id}`);
+            return {
+              success: true,
+              skipped_duplicate: true,
+              message: "Concurrent request already claimed follow-up webhook lock for this lead.",
+            };
+          }
           lead.custom_variables = updatedVars;
         }
       }
@@ -2750,15 +2805,29 @@ Deno.serve(async (req: Request) => {
           last_inactivity_hours_inactive: hoursInactive,
         };
 
-        await supabase
+        // Atomically claim the inactivity window in PostgreSQL to prevent concurrent runs from multiple workers/tabs
+        const { data: claimedLead } = await supabase
           .from("crm_leads")
           .update({
             custom_variables: updatedCustomVars,
             updated_at: new Date().toISOString(),
           })
-          .eq("id", lead.id);
+          .eq("id", lead.id)
+          .or(`custom_variables->>last_inactivity_followup_anchor.is.null,custom_variables->>last_inactivity_followup_anchor.neq.${latestIso}`)
+          .select("id")
+          .maybeSingle();
 
-        // Record internal CRM note for visibility
+        if (!claimedLead) {
+          skipped.push({
+            lead_id: lead.id,
+            phone: lead.contact?.phone_number,
+            hours_inactive: hoursInactive,
+            reason: `Concurrent worker already claimed inactivity anchor ${latestIso}`,
+          });
+          continue;
+        }
+
+        // Record internal CRM note for visibility (Only after successfully claiming atomic lock!)
         await supabase.from("crm_notes").insert({
           lead_id: lead.id,
           author_name: "Follow-up Automation Engine",
@@ -3004,6 +3073,34 @@ Deno.serve(async (req: Request) => {
             status: 400,
             headers: { ...corsHeaders, "Content-Type": "application/json" },
           });
+        }
+
+        // De-duplication Guard (3 minutes): Prevent sending the exact same template to the same contact multiple times
+        if (contact?.id && !body.force) {
+          const threeMinutesAgo = new Date(Date.now() - 3 * 60 * 1000).toISOString();
+          const { data: recentTemplate } = await supabase
+            .from("messages")
+            .select("id, created_at, status")
+            .eq("contact_id", contact.id)
+            .eq("direction", "outbound")
+            .or(`template_name.eq.${template_name},body.ilike.%[Template: ${template_name}]%`)
+            .gte("created_at", threeMinutesAgo)
+            .limit(1)
+            .maybeSingle();
+
+          if (recentTemplate) {
+            console.log(`[process_followup_action] Duplicate template '${template_name}' skipped for ${cleanPhone} (already sent at ${recentTemplate.created_at})`);
+            return new Response(JSON.stringify({
+              success: true,
+              skipped_duplicate: true,
+              message: `Duplicate follow-up action skipped: Template '${template_name}' was already delivered to ${cleanPhone} within the last 3 minutes.`,
+              follow_up_type: "template",
+              template_name,
+            }), {
+              status: 200,
+              headers: { ...corsHeaders, "Content-Type": "application/json" },
+            });
+          }
         }
 
         const { data: metaSettings } = await supabase.from("meta_settings").select("*").limit(1).maybeSingle();
