@@ -2630,6 +2630,16 @@ Deno.serve(async (req: Request) => {
       const dispatched: any[] = [];
       const skipped: any[] = [];
 
+      // High-Impact Performance Optimization:
+      // Batch fetch recent call logs across the platform ONCE, eliminating N individual SQL queries per lead!
+      const { data: recentCallLogs } = await supabase
+        .from("call_logs")
+        .select("id, lead_id, contact_id, to_number, created_at, call_started_at, call_ended_at, status")
+        .order("created_at", { ascending: false })
+        .limit(100);
+
+      const cachedCalls = recentCallLogs || [];
+
       for (const lead of leads) {
         const stageSlug = (lead.stage?.slug || "").toLowerCase();
         const stageName = (lead.stage?.name || "").toLowerCase();
@@ -2681,7 +2691,7 @@ Deno.serve(async (req: Request) => {
         let latestMs = lead.created_at ? new Date(lead.created_at).getTime() : 0;
         let latestSource = "lead_created";
 
-        // b) Contact last_message_at
+        // b) Contact last_message_at (already joined from contacts table - zero extra SQL queries!)
         if (lead.contact?.last_message_at) {
           const msgMs = new Date(lead.contact.last_message_at).getTime();
           if (!isNaN(msgMs) && msgMs > latestMs) {
@@ -2690,55 +2700,27 @@ Deno.serve(async (req: Request) => {
           }
         }
 
-        // c) Latest message in messages table
-        if (lead.contact?.id) {
-          const { data: latestMsg } = await supabase
-            .from("messages")
-            .select("created_at")
-            .eq("contact_id", lead.contact.id)
-            .order("created_at", { ascending: false })
-            .limit(1)
-            .maybeSingle();
-          if (latestMsg?.created_at) {
-            const mMs = new Date(latestMsg.created_at).getTime();
-            if (!isNaN(mMs) && mMs > latestMs) {
-              latestMs = mMs;
-              latestSource = "whatsapp_message";
-            }
-          }
-        }
-
-        // d) Latest call in call_logs
+        // c) In-memory lookup in cachedCalls (eliminates individual call_logs queries per lead!)
         const cleanPhone = lead.contact?.phone_number ? String(lead.contact.phone_number).replace(/\D/g, "") : "";
         const last10 = cleanPhone.slice(-10);
-        let callLogQuery = supabase
-          .from("call_logs")
-          .select("created_at, call_started_at, call_ended_at, status")
-          .order("created_at", { ascending: false })
-          .limit(1);
+        const matchedCall = cachedCalls.find((c: any) =>
+          (lead.id && c.lead_id === lead.id) ||
+          (lead.contact?.id && c.contact_id === lead.contact.id) ||
+          (last10 && c.to_number && String(c.to_number).replace(/\D/g, "").endsWith(last10))
+        );
 
-        if (lead.id && lead.contact?.id) {
-          callLogQuery = callLogQuery.or(`lead_id.eq.${lead.id},contact_id.eq.${lead.contact.id},to_number.ilike.%${last10}%`);
-        } else if (lead.id) {
-          callLogQuery = callLogQuery.eq("lead_id", lead.id);
-        } else if (last10) {
-          callLogQuery = callLogQuery.ilike("to_number", `%${last10}%`);
-        }
-
-        const { data: callLogs } = await callLogQuery;
-        if (callLogs && callLogs.length > 0) {
-          const c = callLogs[0];
-          const callTime = c.call_ended_at || c.call_started_at || c.created_at;
+        if (matchedCall) {
+          const callTime = matchedCall.call_ended_at || matchedCall.call_started_at || matchedCall.created_at;
           if (callTime) {
             const cMs = new Date(callTime).getTime();
             if (!isNaN(cMs) && cMs > latestMs) {
               latestMs = cMs;
-              latestSource = `call (${c.status || "ended"})`;
+              latestSource = `call (${matchedCall.status || "ended"})`;
             }
           }
         }
 
-        // e) Check previous follow-up actions recorded in lead.custom_variables.followup_history
+        // d) Check previous follow-up actions recorded in lead.custom_variables.followup_history
         if (Array.isArray(customVars.followup_history) && customVars.followup_history.length > 0) {
           for (const f of customVars.followup_history) {
             if (f.timestamp) {
@@ -3981,11 +3963,16 @@ Deno.serve(async (req: Request) => {
 
       updates.custom_variables = existingCustomVars;
 
+      const shouldReturnFull = body.return_full === true || body.include_full_lead === true;
+      const selectQuery = shouldReturnFull 
+        ? "*, contact:contacts(*), stage:crm_stages(*)" 
+        : "id, title, preferred_call_time, call_status";
+
       const { data: updatedLead, error: updateErr } = await supabase
         .from("crm_leads")
         .update(updates)
         .eq("id", targetLeadId)
-        .select("*, contact:contacts(*), stage:crm_stages(*)")
+        .select(selectQuery)
         .single();
 
       if (updateErr) {
@@ -3998,7 +3985,8 @@ Deno.serve(async (req: Request) => {
       return new Response(JSON.stringify({ 
         success: true, 
         message: "Lead variables synchronized successfully",
-        lead: updatedLead,
+        lead_id: targetLeadId,
+        lead: shouldReturnFull ? updatedLead : undefined,
         variables_updated: Object.keys(incomingVars),
         brochure_dispatched: shouldSendBrochure ? (brochureDispatchResult?.success ?? false) : undefined,
       }), {

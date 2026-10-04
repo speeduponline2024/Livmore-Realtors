@@ -275,20 +275,21 @@ export const CrmKanban: React.FC<CrmKanbanProps> = ({
   useEffect(() => {
     fetchData();
 
+    // 2-second debounce batches bursts of rapid database updates into a single query
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+    const debouncedFetchData = () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => {
+        fetchData();
+      }, 2000);
+    };
+
     const leadsChannel = supabase
       .channel('crm_realtime')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'crm_leads' }, () => {
-        fetchData();
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'crm_notes' }, () => {
-        fetchData();
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'crm_tasks' }, () => {
-        fetchData();
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'call_logs' }, () => {
-        fetchData();
-      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'crm_leads' }, debouncedFetchData)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'crm_notes' }, debouncedFetchData)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'crm_tasks' }, debouncedFetchData)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'call_logs' }, debouncedFetchData)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'conversations' }, (payload) => {
         if (payload.eventType === 'DELETE') {
           const oldRec = payload.old as { contact_id?: string };
@@ -327,6 +328,7 @@ export const CrmKanban: React.FC<CrmKanbanProps> = ({
 
     return () => {
       supabase.removeChannel(leadsChannel);
+      if (debounceTimer) clearTimeout(debounceTimer);
     };
   }, [highlightContactId, highlightLeadId]);
 

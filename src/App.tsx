@@ -136,27 +136,41 @@ export function App() {
 
     loadAppState();
 
+    // Debounce realtime refreshes: Batch rapid database events within 2s into a single query
+    let loadStateTimeout: ReturnType<typeof setTimeout> | null = null;
+    const debouncedLoadAppState = () => {
+      if (loadStateTimeout) clearTimeout(loadStateTimeout);
+      loadStateTimeout = setTimeout(() => {
+        loadAppState();
+      }, 2000);
+    };
+
     // Supabase Realtime subscriptions to keep badges in sync
     const sub = supabase
       .channel('app_global_sync')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'conversations' }, () => {
-        loadAppState();
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'crm_leads' }, () => {
-        loadAppState();
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'crm_tasks' }, () => {
-        loadAppState();
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'meta_settings' }, () => {
-        loadAppState();
-      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'conversations' }, debouncedLoadAppState)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'crm_leads' }, debouncedLoadAppState)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'crm_tasks' }, debouncedLoadAppState)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'meta_settings' }, debouncedLoadAppState)
       .subscribe();
+
+    // User Activity Tracking: Pause dispatcher if user has been away from desk for > 15 minutes
+    let lastUserActivity = Date.now();
+    const handleUserActivity = () => {
+      lastUserActivity = Date.now();
+    };
+    window.addEventListener('mousemove', handleUserActivity, { passive: true });
+    window.addEventListener('keydown', handleUserActivity, { passive: true });
+    window.addEventListener('touchstart', handleUserActivity, { passive: true });
 
     const DISPATCHER_STORAGE_KEY = 'livmore_last_dispatcher_run_ts';
     const runCallAndFollowupDispatcher = async (force = false) => {
-      // Don't run background polling if tab is hidden / minimized
+      // 1. Don't run background polling if tab is hidden / minimized
       if (typeof document !== 'undefined' && document.hidden) {
+        return;
+      }
+      // 2. Don't run background polling if user is away/idle for > 15 minutes
+      if (!force && Date.now() - lastUserActivity > 15 * 60 * 1000) {
         return;
       }
       const now = Date.now();
@@ -164,8 +178,8 @@ export function App() {
 
       // Multi-tab coordination:
       // Even if force=true (e.g. tab mounting), ensure no other tab ran within the last 45 seconds.
-      // Routine interval requires at least 120 seconds between runs across all tabs.
-      if (now - storedLastRun < (force ? 45000 : 120000)) {
+      // Routine interval requires at least 240 seconds (4 minutes) between runs across all tabs.
+      if (now - storedLastRun < (force ? 45000 : 240000)) {
         return;
       }
 
@@ -201,8 +215,8 @@ export function App() {
     };
 
     runCallAndFollowupDispatcher(true);
-    // Poll every 3 minutes (180,000 ms) instead of 30 seconds to drastically reduce log ingestion and invocations
-    const callDispatcherInterval = setInterval(() => runCallAndFollowupDispatcher(false), 180000);
+    // Poll every 5 minutes (300,000 ms) instead of 3 minutes to drastically minimize log ingestion
+    const callDispatcherInterval = setInterval(() => runCallAndFollowupDispatcher(false), 300000);
 
     const handleVisibilityChange = () => {
       if (typeof document !== 'undefined' && !document.hidden) {
@@ -214,7 +228,11 @@ export function App() {
     return () => {
       supabase.removeChannel(sub);
       clearInterval(callDispatcherInterval);
+      if (loadStateTimeout) clearTimeout(loadStateTimeout);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('mousemove', handleUserActivity);
+      window.removeEventListener('keydown', handleUserActivity);
+      window.removeEventListener('touchstart', handleUserActivity);
     };
   }, [currentUser]);
 
