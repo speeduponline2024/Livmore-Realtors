@@ -145,7 +145,9 @@ export function App() {
       }, 2000);
     };
 
-    // Supabase Realtime subscriptions to keep badges in sync
+    // Supabase Realtime subscriptions to keep badges in sync.
+    // Note: Background call dispatching and 24h follow-ups are handled 24/7 natively
+    // in PostgreSQL via Supabase pg_cron, completely eliminating client-side polling and browser dependencies.
     const sub = supabase
       .channel('app_global_sync')
       .on('postgres_changes', { event: '*', schema: 'public', table: 'conversations' }, debouncedLoadAppState)
@@ -154,85 +156,9 @@ export function App() {
       .on('postgres_changes', { event: '*', schema: 'public', table: 'meta_settings' }, debouncedLoadAppState)
       .subscribe();
 
-    // User Activity Tracking: Pause dispatcher if user has been away from desk for > 15 minutes
-    let lastUserActivity = Date.now();
-    const handleUserActivity = () => {
-      lastUserActivity = Date.now();
-    };
-    window.addEventListener('mousemove', handleUserActivity, { passive: true });
-    window.addEventListener('keydown', handleUserActivity, { passive: true });
-    window.addEventListener('touchstart', handleUserActivity, { passive: true });
-
-    const DISPATCHER_STORAGE_KEY = 'livmore_last_dispatcher_run_ts';
-    const runCallAndFollowupDispatcher = async (force = false) => {
-      // 1. Don't run background polling if tab is hidden / minimized
-      if (typeof document !== 'undefined' && document.hidden) {
-        return;
-      }
-      // 2. Don't run background polling if user is away/idle for > 15 minutes
-      if (!force && Date.now() - lastUserActivity > 15 * 60 * 1000) {
-        return;
-      }
-      const now = Date.now();
-      const storedLastRun = Number(localStorage.getItem(DISPATCHER_STORAGE_KEY) || 0);
-
-      // Multi-tab coordination:
-      // Even if force=true (e.g. tab mounting), ensure no other tab ran within the last 45 seconds.
-      // Routine interval requires at least 240 seconds (4 minutes) between runs across all tabs.
-      if (now - storedLastRun < (force ? 45000 : 240000)) {
-        return;
-      }
-
-      // Immediately write the lock timestamp in localStorage so other concurrent tabs waking up abort immediately
-      localStorage.setItem(DISPATCHER_STORAGE_KEY, String(now));
-
-      try {
-        let localWebhookUrl = '';
-        try {
-          const raw = localStorage.getItem('livmore_followup_settings_v2');
-          if (raw) {
-            const parsed = JSON.parse(raw);
-            if (parsed?.webhook_url && !parsed.webhook_url.includes('webhook.n8n.cloud/webhook/livmore-followup-ai-agent')) {
-              localWebhookUrl = parsed.webhook_url.trim();
-            }
-          }
-        } catch {}
-
-        await fetch(`${import.meta.env.VITE_SUPABASE_URL || 'https://doucnsvarxdttarrxafg.supabase.co'}/functions/v1/automation-api`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${import.meta.env.VITE_SUPABASE_ANON_KEY}`,
-          },
-          body: JSON.stringify({
-            action: 'dispatch_due_calls',
-            followup_webhook_url: localWebhookUrl || undefined,
-          }),
-        });
-      } catch {
-        // silent background check
-      }
-    };
-
-    runCallAndFollowupDispatcher(true);
-    // Poll every 5 minutes (300,000 ms) instead of 3 minutes to drastically minimize log ingestion
-    const callDispatcherInterval = setInterval(() => runCallAndFollowupDispatcher(false), 300000);
-
-    const handleVisibilityChange = () => {
-      if (typeof document !== 'undefined' && !document.hidden) {
-        runCallAndFollowupDispatcher(false);
-      }
-    };
-    document.addEventListener('visibilitychange', handleVisibilityChange);
-
     return () => {
       supabase.removeChannel(sub);
-      clearInterval(callDispatcherInterval);
       if (loadStateTimeout) clearTimeout(loadStateTimeout);
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
-      window.removeEventListener('mousemove', handleUserActivity);
-      window.removeEventListener('keydown', handleUserActivity);
-      window.removeEventListener('touchstart', handleUserActivity);
     };
   }, [currentUser]);
 
