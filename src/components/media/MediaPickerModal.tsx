@@ -8,6 +8,7 @@ import {
   FolderArchive
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { getAutomationApiUrl } from '@/lib/supabase';
 import type { MediaItem } from '@/components/media/MediaLibraryView';
 
 interface MediaPickerModalProps {
@@ -29,7 +30,7 @@ export const MediaPickerModal: React.FC<MediaPickerModalProps> = ({
   const fetchMedia = async () => {
     try {
       setIsLoading(true);
-      const res = await fetch(`${import.meta.env.VITE_SUPABASE_URL || 'https://doucnsvarxdttarrxafg.supabase.co'}/functions/v1/automation-api`, {
+      const res = await fetch(getAutomationApiUrl(), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

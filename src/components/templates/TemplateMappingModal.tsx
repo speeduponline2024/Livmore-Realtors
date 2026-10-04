@@ -27,6 +27,7 @@ import { CustomSelect, type SelectOption } from '@/components/ui/CustomSelect';
 import { MediaPickerModal } from '@/components/media/MediaPickerModal';
 import type { MediaItem } from '@/components/media/MediaLibraryView';
 import { useToast } from '@/context/ToastContext';
+import { getAutomationApiUrl } from '@/lib/supabase';
 
 interface TemplateMappingModalProps {
   isOpen: boolean;
@@ -70,7 +71,7 @@ export const TemplateMappingModal: React.FC<TemplateMappingModalProps> = ({
         reader.readAsDataURL(file);
       });
 
-      const res = await fetch(`${import.meta.env.VITE_SUPABASE_URL || 'https://doucnsvarxdttarrxafg.supabase.co'}/functions/v1/automation-api`, {
+      const res = await fetch(getAutomationApiUrl(), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

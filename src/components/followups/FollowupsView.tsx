@@ -34,7 +34,7 @@ import {
   Power,
   Ban
 } from 'lucide-react';
-import { supabase } from '@/lib/supabase';
+import { supabase, getAutomationApiUrl } from '@/lib/supabase';
 import { cn, formatPhoneNumber } from '@/lib/utils';
 import { DateTimePicker } from '@/components/ui/DateTimePicker';
 import { CustomSelect } from '@/components/ui/CustomSelect';
@@ -408,7 +408,7 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
       // 1. Primary & Reliable Dispatch: Server-to-server via automation-api (guarantees pure application/json with no browser CORS downgrades)
       let backendDispatched = false;
       try {
-        const res = await fetch(`${import.meta.env.VITE_SUPABASE_URL || 'https://doucnsvarxdttarrxafg.supabase.co'}/functions/v1/automation-api`, {
+        const res = await fetch(getAutomationApiUrl(), {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -548,7 +548,7 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
 
       if (!isPlaceholderFollowupUrl(updated.webhook_url)) {
         try {
-          await fetch(`${import.meta.env.VITE_SUPABASE_URL || 'https://doucnsvarxdttarrxafg.supabase.co'}/functions/v1/automation-api`, {
+          await fetch(getAutomationApiUrl(), {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',

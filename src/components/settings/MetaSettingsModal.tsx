@@ -8,7 +8,7 @@ import {
   Save, 
   RefreshCw 
 } from 'lucide-react';
-import { supabase } from '@/lib/supabase';
+import { supabase, getAutomationApiUrl, getMetaWebhookUrl } from '@/lib/supabase';
 import type { MetaSettings } from '@/types/database';
 
 interface MetaSettingsModalProps {
@@ -31,7 +31,7 @@ export const MetaSettingsModal: React.FC<MetaSettingsModalProps> = ({
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
-  const webhookUrl = `${import.meta.env.VITE_SUPABASE_URL || 'https://doucnsvarxdttarrxafg.supabase.co'}/functions/v1/meta-webhook`;
+  const webhookUrl = getMetaWebhookUrl();
 
   const copyToClipboard = (text: string, keyName: string) => {
     navigator.clipboard.writeText(text);
@@ -89,7 +89,7 @@ export const MetaSettingsModal: React.FC<MetaSettingsModalProps> = ({
         .eq('id', metaSettings?.id);
 
       // Call automation-api action test_connection
-      const res = await fetch(`${import.meta.env.VITE_SUPABASE_URL || 'https://doucnsvarxdttarrxafg.supabase.co'}/functions/v1/automation-api`, {
+      const res = await fetch(getAutomationApiUrl(), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

@@ -18,7 +18,7 @@ import {
   Clock
 } from 'lucide-react';
 import { formatPhoneNumber, cn } from '@/lib/utils';
-import { supabase } from '@/lib/supabase';
+import { supabase, getAutomationApiUrl } from '@/lib/supabase';
 import { CustomSelect } from '@/components/ui/CustomSelect';
 import { MediaPickerModal } from '@/components/media/MediaPickerModal';
 import { 
@@ -225,7 +225,7 @@ export const TemplateModal: React.FC<TemplateModalProps> = ({
     });
 
     try {
-      const res = await fetch(`${import.meta.env.VITE_SUPABASE_URL || 'https://doucnsvarxdttarrxafg.supabase.co'}/functions/v1/automation-api`, {
+      const res = await fetch(getAutomationApiUrl(), {
         method: 'POST',
         headers: { 
           'Content-Type': 'application/json',

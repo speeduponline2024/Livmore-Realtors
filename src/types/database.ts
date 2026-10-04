@@ -20,6 +20,8 @@ export interface AutomationSettings {
   followup_inactivity_hours?: number;
   inbound_api_key: string | null;
   is_outbound_enabled: boolean;
+  supabase_project_url?: string | null;
+  supabase_anon_key?: string | null;
   created_at: string;
   updated_at: string;
 }

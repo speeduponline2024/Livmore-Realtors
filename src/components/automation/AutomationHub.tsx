@@ -14,7 +14,7 @@ import {
   EyeOff,
   Wand2,
 } from 'lucide-react';
-import { supabase } from '@/lib/supabase';
+import { supabase, getAutomationApiUrl } from '@/lib/supabase';
 import { cn } from '@/lib/utils';
 import { useToast } from '@/context/ToastContext';
 import type { AutomationSettings } from '@/types/database';
@@ -40,7 +40,7 @@ export const AutomationHub: React.FC<AutomationHubProps> = ({
   const [isTestingInbound, setIsTestingInbound] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
-  const inboundEndpoint = `${import.meta.env.VITE_SUPABASE_URL || 'https://doucnsvarxdttarrxafg.supabase.co'}/functions/v1/automation-api`;
+  const inboundEndpoint = getAutomationApiUrl();
 
   useEffect(() => {
     if (automationSettings?.inbound_api_key) {

@@ -18,7 +18,7 @@ import {
 import { cn } from '@/lib/utils';
 import { useToast } from '@/context/ToastContext';
 import { ConfirmationModal } from '@/components/ui/ConfirmationModal';
-import { supabase } from '@/lib/supabase';
+import { supabase, getAutomationApiUrl } from '@/lib/supabase';
 
 export interface MediaItem {
   id: string;
@@ -47,7 +47,7 @@ export const MediaLibraryView: React.FC = () => {
   const fetchMedia = async () => {
     try {
       setIsLoading(true);
-      const res = await fetch(`${import.meta.env.VITE_SUPABASE_URL || 'https://doucnsvarxdttarrxafg.supabase.co'}/functions/v1/automation-api`, {
+      const res = await fetch(getAutomationApiUrl(), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -130,7 +130,7 @@ export const MediaLibraryView: React.FC = () => {
 
       if (delError) {
         // Fallback to backend automation-api if client policy is constrained
-        const res = await fetch(`${import.meta.env.VITE_SUPABASE_URL || 'https://doucnsvarxdttarrxafg.supabase.co'}/functions/v1/automation-api`, {
+        const res = await fetch(getAutomationApiUrl(), {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',

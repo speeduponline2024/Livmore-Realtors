@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { supabase } from '@/lib/supabase';
+import { supabase, SUPABASE_URL, SUPABASE_ANON_KEY } from '@/lib/supabase';
 import { Sidebar, type AppTab } from '@/components/layout/Sidebar';
 import { AnalyticsDashboardView } from '@/components/dashboard/AnalyticsDashboardView';
 import { ChatView } from '@/components/chat/ChatView';
@@ -72,6 +72,24 @@ export function App() {
       if (metaRes.data) setMetaSettings(metaRes.data);
       if (autoRes.data) {
         setAutomationSettings(autoRes.data);
+
+        // Auto-sync active project credentials into database so pg_cron dispatcher works out-of-the-box
+        if (
+          SUPABASE_URL &&
+          SUPABASE_ANON_KEY &&
+          (autoRes.data.supabase_project_url !== SUPABASE_URL || autoRes.data.supabase_anon_key !== SUPABASE_ANON_KEY)
+        ) {
+          supabase
+            .from('automation_settings')
+            .update({
+              supabase_project_url: SUPABASE_URL,
+              supabase_anon_key: SUPABASE_ANON_KEY,
+              updated_at: new Date().toISOString(),
+            })
+            .eq('id', autoRes.data.id)
+            .then(() => {});
+        }
+
         try {
           const isPlaceholder = (u?: string | null) =>
             !u || !u.trim() || !u.trim().startsWith('http') || u.includes('webhook.n8n.cloud/webhook/livmore-followup-ai-agent');

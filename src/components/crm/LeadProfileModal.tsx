@@ -24,7 +24,7 @@ import {
   Ban,
   RefreshCw
 } from 'lucide-react';
-import { supabase } from '@/lib/supabase';
+import { supabase, getAutomationApiUrl } from '@/lib/supabase';
 import { cn, formatPhoneNumber } from '@/lib/utils';
 import { getStageColorStyles } from '@/lib/stages';
 import { CustomSelect } from '@/components/ui/CustomSelect';
@@ -598,7 +598,7 @@ export const LeadProfileModal: React.FC<LeadProfileModalProps> = ({
 
       // Auto-dispatch brochure PDF via WhatsApp if requested
       if (shouldTriggerBrochure && currentLead.contact?.phone_number) {
-        fetch(`${import.meta.env.VITE_SUPABASE_URL || 'https://doucnsvarxdttarrxafg.supabase.co'}/functions/v1/automation-api`, {
+        fetch(getAutomationApiUrl(), {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -633,7 +633,7 @@ export const LeadProfileModal: React.FC<LeadProfileModalProps> = ({
     if (!currentLead.contact?.phone_number || isTriggeringCall) return;
     setIsTriggeringCall(true);
     try {
-      const response = await fetch(`${import.meta.env.VITE_SUPABASE_URL || 'https://doucnsvarxdttarrxafg.supabase.co'}/functions/v1/automation-api`, {
+      const response = await fetch(getAutomationApiUrl(), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -728,7 +728,7 @@ export const LeadProfileModal: React.FC<LeadProfileModalProps> = ({
       // 1. Primary & Reliable Dispatch: Server-to-server via automation-api (guarantees pure application/json with no browser CORS downgrades)
       let backendDispatched = false;
       try {
-        const res = await fetch(`${import.meta.env.VITE_SUPABASE_URL || 'https://doucnsvarxdttarrxafg.supabase.co'}/functions/v1/automation-api`, {
+        const res = await fetch(getAutomationApiUrl(), {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -951,7 +951,7 @@ export const LeadProfileModal: React.FC<LeadProfileModalProps> = ({
           reader.readAsDataURL(currentAttachment.file!);
         });
 
-        const uploadRes = await fetch(`${import.meta.env.VITE_SUPABASE_URL || 'https://doucnsvarxdttarrxafg.supabase.co'}/functions/v1/automation-api`, {
+        const uploadRes = await fetch(getAutomationApiUrl(), {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -972,7 +972,7 @@ export const LeadProfileModal: React.FC<LeadProfileModalProps> = ({
         finalMediaUrl = uploadData.url;
       }
 
-      const response = await fetch(`${import.meta.env.VITE_SUPABASE_URL || 'https://doucnsvarxdttarrxafg.supabase.co'}/functions/v1/automation-api`, {
+      const response = await fetch(getAutomationApiUrl(), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

@@ -24,7 +24,7 @@ import {
   Mic,
   Image as ImageIcon
 } from 'lucide-react';
-import { supabase } from '@/lib/supabase';
+import { supabase, getAutomationApiUrl } from '@/lib/supabase';
 import { cn, formatPhoneNumber } from '@/lib/utils';
 import { useToast } from '@/context/ToastContext';
 import { MediaPickerModal } from '@/components/media/MediaPickerModal';
@@ -487,7 +487,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         finalMediaUrl = publicData.publicUrl;
       }
 
-      const response = await fetch(`${import.meta.env.VITE_SUPABASE_URL || 'https://doucnsvarxdttarrxafg.supabase.co'}/functions/v1/automation-api`, {
+      const response = await fetch(getAutomationApiUrl(), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

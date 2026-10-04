@@ -111,10 +111,10 @@ Deno.serve(async (req: Request) => {
     return !isNaN(fallback.getTime()) ? fallback.toISOString() : null;
   }
 
-  // Brochure PDF Constants
-  const BROCHURE_PDF_URL = "https://doucnsvarxdttarrxafg.supabase.co/storage/v1/object/public/media/1790396645645_Sales_Presentation_-_Arcadia.pdf";
-  const BROCHURE_FILENAME = "Sales_Presentation_-_Arcadia.pdf";
-  const BROCHURE_CAPTION = "Sales Presentation - Arcadia";
+  // Brochure PDF Constants (Configurable via env var or dynamically rooted at active Supabase storage)
+  const BROCHURE_PDF_URL = Deno.env.get("BROCHURE_PDF_URL") || `${supabaseUrl}/storage/v1/object/public/media/1790396645645_Sales_Presentation_-_Arcadia.pdf`;
+  const BROCHURE_FILENAME = Deno.env.get("BROCHURE_FILENAME") || "Sales_Presentation_-_Arcadia.pdf";
+  const BROCHURE_CAPTION = Deno.env.get("BROCHURE_CAPTION") || "Sales Presentation - Arcadia";
 
   // Helper: Detect affirmative responses for brochure requests
   function isAffirmativeBrochureRequest(val: unknown): boolean {
