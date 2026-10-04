@@ -77,6 +77,7 @@ export function App() {
         if (
           SUPABASE_URL &&
           SUPABASE_ANON_KEY &&
+          'supabase_project_url' in autoRes.data &&
           (autoRes.data.supabase_project_url !== SUPABASE_URL || autoRes.data.supabase_anon_key !== SUPABASE_ANON_KEY)
         ) {
           supabase
