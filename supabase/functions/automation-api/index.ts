@@ -5003,6 +5003,228 @@ Be strictly factual, unambiguous, and concise (max 3-4 sentences).`,
       });
     }
 
+    // Action 10: Batch Summarize & Retrieve Intelligence for Lead Export
+    if (action === "get_leads_chat_summaries" || action === "export_leads_summary") {
+      const leadIds: string[] = Array.isArray(body.lead_ids) ? body.lead_ids : [];
+      const forceRefresh: boolean = body.force_refresh === true;
+
+      if (leadIds.length === 0) {
+        return new Response(JSON.stringify({ success: true, summaries: {} }), {
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      // 1. Fetch leads
+      const { data: leadsData } = await supabase
+        .from("crm_leads")
+        .select(`
+          id,
+          title,
+          configuration,
+          budget,
+          preferred_location,
+          call_status,
+          custom_variables,
+          created_at,
+          contact_id,
+          contacts (
+            id,
+            name,
+            phone_number
+          )
+        `)
+        .in("id", leadIds);
+
+      // 2. Fetch call logs for these leads
+      const { data: allCallLogs } = await supabase
+        .from("call_logs")
+        .select("id, lead_id, contact_id, status, duration_seconds, summary, created_at")
+        .in("lead_id", leadIds)
+        .order("created_at", { ascending: false });
+
+      const latestCallsByLead: Record<string, any> = {};
+      for (const call of allCallLogs || []) {
+        if (call.lead_id && !latestCallsByLead[call.lead_id]) {
+          latestCallsByLead[call.lead_id] = call;
+        }
+      }
+
+      // 3. Get contact IDs to fetch messages
+      const contactIds = (leadsData || [])
+        .map((l: any) => l.contact_id)
+        .filter(Boolean);
+
+      const messagesByContact: Record<string, any[]> = {};
+      if (contactIds.length > 0) {
+        const { data: messages } = await supabase
+          .from("messages")
+          .select("id, contact_id, direction, sender_type, body, created_at")
+          .in("contact_id", contactIds)
+          .order("created_at", { ascending: true });
+
+        for (const msg of messages || []) {
+          if (!messagesByContact[msg.contact_id]) {
+            messagesByContact[msg.contact_id] = [];
+          }
+          messagesByContact[msg.contact_id].push(msg);
+        }
+      }
+
+      // 4. Get OpenAI API Key
+      const { data: elSettings } = await supabase
+        .from("elevenlabs_settings")
+        .select("openai_api_key")
+        .limit(1)
+        .maybeSingle();
+
+      const openaiApiKey = (elSettings?.openai_api_key || Deno.env.get("OPENAI_API_KEY") || "").trim();
+
+      // 5. Process each lead
+      const summaries: Record<string, {
+        is_collected: boolean;
+        chat_summary: string;
+        call_status: string;
+        call_summary: string;
+        requirement: string;
+      }> = {};
+
+      const leadsToUpdateInDb: { id: string; custom_variables: any }[] = [];
+
+      for (const lead of leadsData || []) {
+        const cId = lead.contact_id;
+        const chatMsgs = (cId && messagesByContact[cId]) || [];
+
+        // Call details
+        const latestCall = latestCallsByLead[lead.id];
+        let callStatusText = "Not Initiated";
+        let callSummaryText = "No call records";
+
+        if (latestCall) {
+          const duration = latestCall.duration_seconds
+            ? `${Math.floor(latestCall.duration_seconds / 60)}m ${latestCall.duration_seconds % 60}s`
+            : "0s";
+          callStatusText = latestCall.status ? latestCall.status.toUpperCase() : "UNKNOWN";
+          callSummaryText = `[${callStatusText} - ${duration}] ${latestCall.summary || "Call logged"}`;
+        }
+
+        // Requirement string
+        const customVars = lead.custom_variables || {};
+        const reqParts: string[] = [];
+        if (lead.configuration) reqParts.push(lead.configuration);
+        if (lead.budget) reqParts.push(`Budget: ${lead.budget}`);
+        if (lead.preferred_location) reqParts.push(`Loc: ${lead.preferred_location}`);
+        if (customVars.requirement && !reqParts.includes(customVars.requirement)) {
+          reqParts.push(customVars.requirement);
+        }
+        const requirementText = reqParts.join(" | ") || customVars.call_agenda || "Unspecified";
+
+        // Filter messages
+        const meaningfulMsgs = chatMsgs.filter((m: any) => m.body && String(m.body).trim().length > 0);
+        const inboundMsgs = meaningfulMsgs.filter((m: any) => m.direction === "inbound" || m.sender_type === "contact");
+
+        let isCollected = false;
+        let chatSummary = "";
+
+        if (meaningfulMsgs.length === 0) {
+          isCollected = false;
+          chatSummary = "No WhatsApp conversation history.";
+        } else if (inboundMsgs.length === 0) {
+          isCollected = false;
+          const lastMsg = meaningfulMsgs[meaningfulMsgs.length - 1];
+          const sentDate = lastMsg.created_at ? new Date(lastMsg.created_at).toLocaleDateString("en-IN") : "recently";
+          chatSummary = `No customer response yet (Outbound message sent on ${sentDate}).`;
+        } else {
+          isCollected = true;
+
+          const cachedSummary = customVars.chat_summary;
+          const cachedAt = customVars.chat_summary_at;
+          const lastInboundAt = inboundMsgs[inboundMsgs.length - 1]?.created_at;
+
+          if (!forceRefresh && cachedSummary && cachedAt && lastInboundAt && new Date(cachedAt) >= new Date(lastInboundAt)) {
+            chatSummary = cachedSummary;
+          } else if (openaiApiKey) {
+            try {
+              const formattedChat = meaningfulMsgs.slice(-25).map((m: any) => {
+                const isCustomer = m.direction === "inbound" || m.sender_type === "contact";
+                return `[${isCustomer ? "CUSTOMER" : "AGENT"}]: ${m.body.trim()}`;
+              }).join("\n");
+
+              const aiRes = await fetch("https://api.openai.com/v1/chat/completions", {
+                method: "POST",
+                headers: {
+                  "Authorization": `Bearer ${openaiApiKey}`,
+                  "Content-Type": "application/json",
+                },
+                body: JSON.stringify({
+                  model: "gpt-4o-mini",
+                  messages: [
+                    {
+                      role: "system",
+                      content: "You are an expert real estate sales analyst. Summarize this WhatsApp chat in 2-3 concise, clear sentences. Focus on: 1) What property/configuration the customer wants, 2) Their stated budget/timeline if any, and 3) Next step or current status. Never make up details not present in the chat."
+                    },
+                    {
+                      role: "user",
+                      content: formattedChat
+                    }
+                  ],
+                  temperature: 0.2,
+                  max_tokens: 200,
+                }),
+              });
+
+              if (aiRes.ok) {
+                const aiJson = await aiRes.json();
+                const generated = aiJson.choices?.[0]?.message?.content?.trim();
+                if (generated) {
+                  chatSummary = generated;
+                  leadsToUpdateInDb.push({
+                    id: lead.id,
+                    custom_variables: {
+                      ...customVars,
+                      chat_summary: generated,
+                      chat_summary_at: new Date().toISOString(),
+                      is_collected: true,
+                    }
+                  });
+                }
+              }
+            } catch (aiErr) {
+              console.error("OpenAI summarization error:", aiErr);
+            }
+          }
+
+          if (!chatSummary) {
+            const lastCust = inboundMsgs[inboundMsgs.length - 1]?.body?.trim() || "";
+            chatSummary = `Customer active. Latest message: "${lastCust.substring(0, 120)}"`;
+          }
+        }
+
+        summaries[lead.id] = {
+          is_collected: isCollected,
+          chat_summary: chatSummary,
+          call_status: callStatusText,
+          call_summary: callSummaryText,
+          requirement: requirementText,
+        };
+      }
+
+      // Persist in background
+      if (leadsToUpdateInDb.length > 0) {
+        for (const item of leadsToUpdateInDb) {
+          try {
+            await supabase
+              .from("crm_leads")
+              .update({ custom_variables: item.custom_variables, updated_at: new Date().toISOString() })
+              .eq("id", item.id);
+          } catch {}
+        }
+      }
+
+      return new Response(JSON.stringify({ success: true, summaries }), {
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
     return new Response(JSON.stringify({ error: `Unknown action: ${action}` }), {
       status: 400,
       headers: { ...corsHeaders, "Content-Type": "application/json" },

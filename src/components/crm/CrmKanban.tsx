@@ -13,12 +13,14 @@ import {
   X,
   Calendar,
   Sparkles,
+  Download,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { cn, formatPhoneNumber } from '@/lib/utils';
 import { getStageColorStyles } from '@/lib/stages';
 import { LeadProfileModal } from '@/components/crm/LeadProfileModal';
 import { ConfirmationModal } from '@/components/ui/ConfirmationModal';
+import { ExportLeadsModal } from '@/components/crm/ExportLeadsModal';
 import { useToast } from '@/context/ToastContext';
 import type { CrmLead, CrmStage, Contact } from '@/types/database';
 import { getStoredUniversalKeys, DEFAULT_UNIVERSAL_VARIABLES } from '@/constants/leadVariables';
@@ -53,6 +55,7 @@ export const CrmKanban: React.FC<CrmKanbanProps> = ({
   const [draggedStageIndex, setDraggedStageIndex] = useState<number | null>(null);
   const [dragOverStageIndex, setDragOverStageIndex] = useState<number | null>(null);
   const [isReorderStagesModalOpen, setIsReorderStagesModalOpen] = useState(false);
+  const [isExportModalOpen, setIsExportModalOpen] = useState(false);
   const [draggedModalStageIndex, setDraggedModalStageIndex] = useState<number | null>(null);
   const [dragOverModalStageIndex, setDragOverModalStageIndex] = useState<number | null>(null);
 
@@ -637,6 +640,16 @@ export const CrmKanban: React.FC<CrmKanbanProps> = ({
             <span className="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-primary/20 text-primary border border-primary/30">
               {universalVarKeys.length}
             </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setIsExportModalOpen(true)}
+            className="flex items-center space-x-1.5 px-3 py-2 bg-primary/10 hover:bg-primary/20 border border-primary/30 hover:border-primary/50 text-primary rounded-xl text-xs font-semibold transition-all shadow-xs cursor-pointer shrink-0"
+            title="Export Leads with AI Chat Summary & Intelligence"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>Export Leads</span>
           </button>
         </div>
 
@@ -1296,6 +1309,16 @@ export const CrmKanban: React.FC<CrmKanbanProps> = ({
           </div>
         </div>
       )}
+
+      {/* Export Leads Modal */}
+      <ExportLeadsModal
+        isOpen={isExportModalOpen}
+        onClose={() => setIsExportModalOpen(false)}
+        leads={leads}
+        stages={stages}
+        activeStageFilter={activeStageFilter}
+        searchQuery={searchQuery}
+      />
 
     </div>
   );
