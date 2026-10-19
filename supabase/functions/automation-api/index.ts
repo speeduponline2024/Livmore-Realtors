@@ -974,6 +974,14 @@ Deno.serve(async (req: Request) => {
     ) {
       action = "send_brochure";
     } else if (
+      normalizedAction === "ingest_lead" ||
+      normalizedAction === "create_lead" ||
+      normalizedAction === "add_lead" ||
+      normalizedAction === "inbound_lead" ||
+      (!action && (body.template_name || body.template) && (headerPhone || body.phone_number || body.phone || body.mobile || body.mobile_number))
+    ) {
+      action = "ingest_lead";
+    } else if (
       normalizedAction === "sync_lead_intelligence" ||
       normalizedAction === "update_lead_stage" ||
       normalizedAction === "update_stage" ||
@@ -3616,6 +3624,459 @@ Deno.serve(async (req: Request) => {
         execution: executionResult,
         lead_id: lead?.id || null,
         contact_id: contact?.id || null,
+      }), {
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
+    // Action: Inbound Lead Ingestion with Smart Conditional Template Dispatch
+    if (
+      action === "ingest_lead" ||
+      action === "create_lead" ||
+      action === "add_lead" ||
+      action === "inbound_lead"
+    ) {
+      const phone_number = body.phone_number || body.phone || body.mobile || body.mobile_number || body.to || headerPhone;
+      if (!phone_number) {
+        return new Response(JSON.stringify({ error: "Missing required parameter: phone_number (or mobile)" }), {
+          status: 400,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      const cleanPhone = String(phone_number).replace(/\D/g, "");
+      const last10 = cleanPhone.slice(-10);
+
+      // 1. Check if contact exists
+      let { data: contact } = await supabase
+        .from("contacts")
+        .select("id, name, phone_number")
+        .or(`phone_number.eq.${cleanPhone},phone_number.ilike.%${last10}%`)
+        .maybeSingle();
+
+      let hasPriorChat = false;
+      let isNewLead = true;
+
+      // 2. Check if chat history already exists for this contact
+      if (contact?.id) {
+        const { count: msgCount } = await supabase
+          .from("messages")
+          .select("id", { count: "exact", head: true })
+          .eq("contact_id", contact.id);
+
+        if (typeof msgCount === "number" && msgCount > 0) {
+          hasPriorChat = true;
+        }
+
+        const { data: existingLeadRec } = await supabase
+          .from("crm_leads")
+          .select("id")
+          .eq("contact_id", contact.id)
+          .maybeSingle();
+
+        if (existingLeadRec) {
+          isNewLead = false;
+        }
+      }
+
+      // 3. Upsert / Create Contact
+      const contactName = body.name || body.full_name || body.lead_name || contact?.name || `Lead ${cleanPhone}`;
+
+      if (!contact) {
+        const { data: newContact, error: createContactErr } = await supabase
+          .from("contacts")
+          .insert({
+            phone_number: cleanPhone,
+            name: contactName,
+            last_message_at: new Date().toISOString(),
+          })
+          .select("id, name, phone_number")
+          .single();
+
+        if (createContactErr || !newContact) {
+          return new Response(JSON.stringify({ error: `Failed to create contact: ${createContactErr?.message}` }), {
+            status: 500,
+            headers: { ...corsHeaders, "Content-Type": "application/json" },
+          });
+        }
+        contact = newContact;
+      } else if (body.name || body.full_name || body.lead_name) {
+        await supabase
+          .from("contacts")
+          .update({ name: contactName })
+          .eq("id", contact.id);
+        contact.name = contactName;
+      }
+
+      // 4. Find or Create CRM Lead
+      let { data: curLead } = await supabase
+        .from("crm_leads")
+        .select("*, contact:contacts(*)")
+        .eq("contact_id", contact.id)
+        .maybeSingle();
+
+      if (!curLead) {
+        let defaultStageId: string | null = null;
+        const potentialStage = body.stage || body.stage_slug || body.lead_stage || body.stage_name;
+        if (potentialStage) {
+          const matchedStage = await resolveStage(String(potentialStage));
+          if (matchedStage) defaultStageId = matchedStage.id;
+        }
+        if (!defaultStageId) {
+          const { data: firstStage } = await supabase
+            .from("crm_stages")
+            .select("id")
+            .order("position", { ascending: true })
+            .limit(1)
+            .maybeSingle();
+          defaultStageId = firstStage?.id || null;
+        }
+
+        const { data: newLead, error: createLeadErr } = await supabase
+          .from("crm_leads")
+          .insert({
+            contact_id: contact.id,
+            stage_id: defaultStageId,
+            title: contactName || `Lead - ${cleanPhone}`,
+            priority: body.priority || "medium",
+            custom_variables: {},
+          })
+          .select("*, contact:contacts(*)")
+          .single();
+
+        if (createLeadErr || !newLead) {
+          return new Response(JSON.stringify({ error: `Failed to create CRM lead: ${createLeadErr?.message}` }), {
+            status: 500,
+            headers: { ...corsHeaders, "Content-Type": "application/json" },
+          });
+        }
+        curLead = newLead;
+      }
+
+      // 5. Gather incoming variables and apply non-empty merge rules
+      const incomingVars: Record<string, unknown> = {};
+      if (typeof body.variables === "object" && body.variables !== null) {
+        Object.assign(incomingVars, body.variables);
+      }
+      if (typeof body.custom_variables === "object" && body.custom_variables !== null) {
+        Object.assign(incomingVars, body.custom_variables);
+      }
+
+      const systemKeys = new Set([
+        "action", "phone_number", "phone", "mobile", "mobile_number", "to",
+        "name", "full_name", "lead_name", "template_name", "template", "template_variables",
+        "variables", "custom_variables", "stage", "stage_slug", "stage_id", "lead_id"
+      ]);
+
+      for (const [key, val] of Object.entries(body)) {
+        if (!systemKeys.has(key) && incomingVars[key] === undefined) {
+          incomingVars[key] = val;
+        }
+      }
+
+      const leadUpdates: Record<string, unknown> = {
+        updated_at: new Date().toISOString(),
+      };
+
+      const dedicatedColumns = new Set([
+        "budget",
+        "configuration",
+        "preferred_location",
+        "timeline",
+        "priority",
+        "preferred_call_time",
+        "property_type",
+        "title",
+      ]);
+
+      const existingCustomVars: Record<string, unknown> = 
+        (curLead?.custom_variables && typeof curLead.custom_variables === "object")
+          ? { ...curLead.custom_variables }
+          : {};
+
+      const isEmptyValue = (val: unknown): boolean => {
+        if (val === null || val === undefined) return true;
+        if (typeof val === "string" && val.trim() === "") return true;
+        if (Array.isArray(val) && val.length === 0) return true;
+        return false;
+      };
+
+      for (const [rawKey, rawVal] of Object.entries(incomingVars)) {
+        if (isEmptyValue(rawVal)) continue;
+
+        const key = rawKey.trim();
+        const valStr = typeof rawVal === "string" ? rawVal.trim() : rawVal;
+
+        if (dedicatedColumns.has(key)) {
+          leadUpdates[key] = valStr;
+        } else {
+          existingCustomVars[key] = valStr;
+        }
+      }
+
+      if (body.stage_id) {
+        leadUpdates.stage_id = body.stage_id;
+      } else if (body.stage || body.stage_slug || body.lead_stage) {
+        const stageToResolve = body.stage || body.stage_slug || body.lead_stage;
+        const matched = await resolveStage(String(stageToResolve));
+        if (matched) leadUpdates.stage_id = matched.id;
+      }
+
+      leadUpdates.custom_variables = existingCustomVars;
+
+      // Persist lead updates
+      const { data: updatedLead } = await supabase
+        .from("crm_leads")
+        .update(leadUpdates)
+        .eq("id", curLead.id)
+        .select("*, contact:contacts(*), stage:crm_stages(*)")
+        .single();
+
+      // 6. Conditional Template Sending Logic
+      const templateName = body.template_name || body.template;
+      let templateSent = false;
+      let templateSkipReason: string | null = null;
+      let templateDispatchResult: any = null;
+
+      if (templateName) {
+        if (hasPriorChat) {
+          // Rule: If lead already has previous chat history, DO NOT send template!
+          templateSent = false;
+          templateSkipReason = "Lead already has previous chat history in the system; template dispatch skipped to prevent duplicate messaging.";
+        } else {
+          try {
+            const phoneNumberId = metaSettings?.phone_number_id;
+            const accessToken = metaSettings?.access_token;
+
+            if (!phoneNumberId || !accessToken) {
+              templateSent = false;
+              templateSkipReason = "Meta WhatsApp credentials not configured in system.";
+            } else {
+              const { data: tplMapping } = await supabase
+                .from("template_mappings")
+                .select("*")
+                .eq("template_name", templateName)
+                .maybeSingle();
+
+              const finalHeaderType = (body.header_type || tplMapping?.header_type || "NONE").toUpperCase();
+              const rawMediaUrl = body.header_media_url || body.media_url || tplMapping?.header_media_url || null;
+              const finalFilename = body.header_filename || body.filename || tplMapping?.header_filename || "Document.pdf";
+
+              let finalMediaUrl: string | null = null;
+              if (typeof rawMediaUrl === "string" && (rawMediaUrl.startsWith("http://") || rawMediaUrl.startsWith("https://"))) {
+                finalMediaUrl = rawMediaUrl.trim();
+              }
+
+              const resolvedComponents: Array<Record<string, unknown>> = [];
+
+              if (finalMediaUrl && (finalHeaderType === "IMAGE" || finalHeaderType === "DOCUMENT" || finalHeaderType === "VIDEO")) {
+                if (finalHeaderType === "IMAGE") {
+                  resolvedComponents.push({
+                    type: "header",
+                    parameters: [{ type: "image", image: { link: finalMediaUrl } }],
+                  });
+                } else if (finalHeaderType === "DOCUMENT") {
+                  resolvedComponents.push({
+                    type: "header",
+                    parameters: [{ type: "document", document: { link: finalMediaUrl, filename: finalFilename } }],
+                  });
+                } else if (finalHeaderType === "VIDEO") {
+                  resolvedComponents.push({
+                    type: "header",
+                    parameters: [{ type: "video", video: { link: finalMediaUrl } }],
+                  });
+                }
+              }
+
+              let templateVars = body.template_variables || body.variables || null;
+              const autoResolved: Record<string, string> = {};
+
+              const rawName = contactName || updatedLead?.title || "";
+              const nameParts = rawName.trim().split(/\s+/).filter(Boolean);
+              const firstName = nameParts[0] || "Customer";
+              const lastName = nameParts.length > 1 ? nameParts.slice(1).join(" ") : "";
+
+              if (tplMapping?.variable_mappings && Object.keys(tplMapping.variable_mappings).length > 0) {
+                const mappingObj = tplMapping.variable_mappings;
+                const fallbackObj = tplMapping.fallback_values || {};
+                const keys = Object.keys(mappingObj).sort((a: string, b: string) => parseInt(a, 10) - parseInt(b, 10));
+
+                for (const k of keys) {
+                  const mappedField = mappingObj[k];
+                  const fb = fallbackObj[k] || "";
+                  let val: string | null = null;
+
+                  if (mappedField?.startsWith("static:")) {
+                    val = mappedField.slice(7);
+                  } else if (mappedField === "first_name") {
+                    val = firstName;
+                  } else if (mappedField === "full_name") {
+                    val = rawName;
+                  } else if (mappedField === "last_name") {
+                    val = lastName;
+                  } else if (mappedField === "phone_number") {
+                    val = cleanPhone;
+                  } else if (mappedField === "budget") {
+                    val = String(updatedLead?.budget || existingCustomVars.budget || "");
+                  } else if (mappedField === "configuration") {
+                    val = String(updatedLead?.configuration || existingCustomVars.configuration || "");
+                  } else if (mappedField === "preferred_location") {
+                    val = String(updatedLead?.preferred_location || existingCustomVars.preferred_location || "");
+                  } else if (mappedField && existingCustomVars[mappedField]) {
+                    val = String(existingCustomVars[mappedField]);
+                  } else if (mappedField && incomingVars[mappedField]) {
+                    val = String(incomingVars[mappedField]);
+                  }
+
+                  autoResolved[k] = (val && String(val).trim()) ? String(val).trim() : (fb || (k === "1" ? firstName : "-"));
+                }
+                templateVars = autoResolved;
+              } else if (!templateVars) {
+                autoResolved["1"] = firstName;
+                templateVars = autoResolved;
+              }
+
+              const paramList: Array<{ type: string; text: string }> = [];
+              if (Array.isArray(templateVars)) {
+                templateVars.forEach((v) => paramList.push({ type: "text", text: String(v || "-") }));
+              } else if (typeof templateVars === "object" && templateVars !== null) {
+                const keys = Object.keys(templateVars).sort((a, b) => parseInt(a, 10) - parseInt(b, 10));
+                keys.forEach((k) => paramList.push({ type: "text", text: String(templateVars[k] || "-") }));
+              }
+
+              if (paramList.length > 0) {
+                resolvedComponents.push({
+                  type: "body",
+                  parameters: paramList,
+                });
+              }
+
+              const preferredLang = body.language_code || body.language || tplMapping?.language || "en";
+              const candidateLangs = [preferredLang, "en", "en_IN", "en_US"];
+              const uniqueLangs = Array.from(new Set(candidateLangs));
+
+              let metaRes: any = null;
+              let metaData: any = null;
+              let matchedLang = preferredLang;
+
+              for (const lang of uniqueLangs) {
+                metaRes = await fetch(`https://graph.facebook.com/v21.0/${phoneNumberId}/messages`, {
+                  method: "POST",
+                  headers: {
+                    "Authorization": `Bearer ${accessToken}`,
+                    "Content-Type": "application/json",
+                  },
+                  body: JSON.stringify({
+                    messaging_product: "whatsapp",
+                    to: cleanPhone,
+                    type: "template",
+                    template: {
+                      name: templateName,
+                      language: { code: lang },
+                      components: resolvedComponents,
+                    },
+                  }),
+                });
+
+                metaData = await metaRes.json();
+                if (metaRes.ok) {
+                  matchedLang = lang;
+                  break;
+                }
+              }
+
+              if (metaRes && metaRes.ok) {
+                templateSent = true;
+                const metaMsgId = metaData.messages?.[0]?.id;
+                const nowIso = new Date().toISOString();
+
+                const { data: conv } = await supabase
+                  .from("conversations")
+                  .select("id")
+                  .eq("contact_id", contact.id)
+                  .maybeSingle();
+
+                let activeConvId = conv?.id;
+                if (!activeConvId) {
+                  const { data: newConv } = await supabase
+                    .from("conversations")
+                    .insert({
+                      contact_id: contact.id,
+                      last_message_text: `[Template: ${templateName}]`,
+                      status: "open",
+                      last_message_at: nowIso,
+                    })
+                    .select("id")
+                    .single();
+                  activeConvId = newConv?.id;
+                } else {
+                  await supabase
+                    .from("conversations")
+                    .update({
+                      last_message_text: `[Template: ${templateName}]`,
+                      last_message_at: nowIso,
+                    })
+                    .eq("id", activeConvId);
+                }
+
+                if (activeConvId) {
+                  await supabase.from("messages").insert({
+                    conversation_id: activeConvId,
+                    contact_id: contact.id,
+                    meta_message_id: metaMsgId,
+                    direction: "outbound",
+                    sender_type: "agent",
+                    message_type: "template",
+                    body: `[Template: ${templateName}]`,
+                    template_name: templateName,
+                    template_data: {
+                      language: matchedLang,
+                      components: resolvedComponents,
+                    },
+                    status: "sent",
+                  });
+                }
+
+                templateDispatchResult = {
+                  meta_message_id: metaMsgId,
+                  language: matchedLang,
+                };
+              } else {
+                templateSent = false;
+                templateSkipReason = `Meta API error: ${metaData?.error?.message || "Failed to send template"}`;
+              }
+            }
+          } catch (tErr: any) {
+            console.error("Error sending template in ingest_lead:", tErr);
+            templateSent = false;
+            templateSkipReason = `Template dispatch error: ${tErr?.message || tErr}`;
+          }
+        }
+      }
+
+      return new Response(JSON.stringify({
+        success: true,
+        lead_id: curLead.id,
+        contact_id: contact.id,
+        is_new_lead: isNewLead,
+        has_prior_chat: hasPriorChat,
+        template_sent: templateSent,
+        template_name: templateName || null,
+        skip_reason: templateSkipReason,
+        lead: {
+          id: curLead.id,
+          title: updatedLead?.title,
+          stage_id: updatedLead?.stage_id,
+          stage_name: updatedLead?.stage?.name,
+          configuration: updatedLead?.configuration,
+          budget: updatedLead?.budget,
+          preferred_location: updatedLead?.preferred_location,
+          custom_variables: updatedLead?.custom_variables,
+        },
+        template_result: templateDispatchResult,
+        message: templateSent
+          ? `Lead ingested and WhatsApp template '${templateName}' dispatched successfully.`
+          : (templateSkipReason || "Lead ingested successfully.")
       }), {
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       });

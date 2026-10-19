@@ -435,6 +435,48 @@ export const AutomationHub: React.FC<AutomationHubProps> = ({
         has_calls: true,
       }, null, 2),
     },
+    {
+      id: 'inbound_ingest_lead',
+      title: '9. Inbound Payload - Ingest Lead & Smart Conditional Template Dispatch',
+      desc: 'Send lead data from Facebook Lead Ads, Google Forms, Website inquiries, or your automation tools. All variables (standard + custom) are stored in CRM first. If a template_name is specified, the system checks whether prior chat history exists. If previous chat exists, template dispatch is skipped to prevent duplicate messaging. If no chat exists (or brand new lead), the pre-approved WhatsApp template is automatically dispatched with stored variables and locked media.',
+      method: 'POST',
+      url: inboundEndpoint,
+      rules: [
+        '📋 Ingest & Variable Storage First: Lead name, phone number, and all custom/CRM variables (budget, configuration, location, custom keys) are stored and updated in CRM first.',
+        '🛡️ Anti-Spam Chat History Check: If the lead already exists and has past WhatsApp chat messages, template sending is automatically SKIPPED with a descriptive skip_reason.',
+        '🚀 First-Touch Auto-Dispatch: If the lead is brand new or has 0 chat messages, the Meta WhatsApp template is immediately dispatched to engage the customer.',
+        '🔒 Locked Media Guarantee: Image, PDF brochure, or Video headers pre-approved on the template are automatically attached by the platform.',
+        '🔀 Smart Variable Resolution: Template placeholders ({{1}}, {{2}}) automatically resolve using the freshly stored lead variables or template variable mappings.',
+        '💬 Chat Logging: Dispatched templates are instantly recorded in the Live Chat and conversations feed.'
+      ],
+      headers: {
+        'Content-Type': 'application/json',
+        'X-API-Key': inboundApiKey,
+      },
+      body: JSON.stringify({
+        action: 'ingest_lead', // Aliases: "create_lead", "add_lead", "inbound_lead"
+        phone_number: '919876543210',
+        name: 'Rahul Sharma',
+        stage_slug: 'new-leads', // Optional: assign CRM stage
+        // Optional Template: Dispatched ONLY if NO prior chat history exists!
+        template_name: 'livmore_welcome_brochure',
+        language_code: 'en_US',
+        // Lead Variables (Stored in CRM & used to resolve {{1}}, {{2}}, etc.)
+        configuration: '3BHK',
+        budget: '₹1.5 - ₹1.8 Cr',
+        preferred_location: 'Whitefield, Bangalore',
+        timeline: 'Next 30 days',
+        // Any custom variables (unrestricted)
+        carpet_area: '1650 sqft',
+        lead_source: 'Facebook Ads',
+        campaign_name: 'Bangalore Luxury Homes Q3',
+        // Optional explicit template variable overrides:
+        template_variables: {
+          '1': 'Rahul',
+          '2': '3BHK Luxury Apartments'
+        }
+      }, null, 2),
+    },
   ];
 
   const getCurlCommand = (ex: typeof payloadExamples[0]) => {
