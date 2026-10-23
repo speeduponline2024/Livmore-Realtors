@@ -860,6 +860,251 @@ Deno.serve(async (req: Request) => {
     return null;
   }
 
+  // Helper: Format date/time string into readable Indian Standard Time (IST)
+  function formatHumanDateTime(isoOrDateStr: string | null | undefined): string {
+    if (!isoOrDateStr) return "Not specified";
+    try {
+      const d = new Date(isoOrDateStr);
+      if (isNaN(d.getTime())) return String(isoOrDateStr);
+      const datePart = d.toLocaleDateString("en-IN", {
+        weekday: "short",
+        day: "2-digit",
+        month: "short",
+        year: "numeric",
+        timeZone: "Asia/Kolkata",
+      });
+      const timePart = d.toLocaleTimeString("en-IN", {
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: true,
+        timeZone: "Asia/Kolkata",
+      });
+      return `${datePart} at ${timePart} (IST)`;
+    } catch {
+      return String(isoOrDateStr);
+    }
+  }
+
+  // Helper: Dispatch WhatsApp alert to team member when a call is scheduled or updated
+  async function notifyTeamMemberOfScheduledCall(
+    supabaseClient: any,
+    metaCreds: any,
+    autoCfg: any,
+    lead: any,
+    contact: any,
+    callTime: string,
+    extraVars: Record<string, any> = {}
+  ) {
+    try {
+      const teamPhone = autoCfg?.team_call_notification_phone;
+      const isEnabled = autoCfg?.is_team_call_notification_enabled ?? true;
+
+      if (!isEnabled || !teamPhone || !String(teamPhone).trim()) {
+        console.log("[Team Alert] Notification skipped: Team member phone not set or alerts disabled.");
+        return { skipped: true, reason: "Team phone not configured or notifications disabled" };
+      }
+
+      let cleanTeamPhone = String(teamPhone).replace(/\D/g, "");
+      if (cleanTeamPhone.length === 10) {
+        cleanTeamPhone = `91${cleanTeamPhone}`;
+      }
+
+      const phoneNumberId = metaCreds?.phone_number_id;
+      const accessToken = metaCreds?.access_token;
+
+      if (!phoneNumberId || !accessToken) {
+        console.warn("[Team Alert] Meta WhatsApp credentials missing.");
+        return { success: false, error: "Meta WhatsApp credentials not configured" };
+      }
+
+      // 1. Generate WhatsApp conversation summary
+      const contactId = contact?.id || lead?.contact_id;
+      let chatSummary = "No prior WhatsApp conversation history.";
+
+      if (contactId) {
+        const { data: messages } = await supabaseClient
+          .from("messages")
+          .select("body, direction, sender_type, created_at")
+          .eq("contact_id", contactId)
+          .order("created_at", { ascending: true })
+          .limit(40);
+
+        const meaningfulMsgs = (messages || []).filter((m: any) => m.body && String(m.body).trim().length > 0);
+        const inboundMsgs = meaningfulMsgs.filter((m: any) => m.direction === "inbound" || m.sender_type === "contact");
+
+        if (meaningfulMsgs.length === 0) {
+          chatSummary = "No prior WhatsApp conversation history.";
+        } else if (inboundMsgs.length === 0) {
+          const lastMsg = meaningfulMsgs[meaningfulMsgs.length - 1];
+          const sentDate = lastMsg.created_at ? new Date(lastMsg.created_at).toLocaleDateString("en-IN") : "recently";
+          chatSummary = `Outbound message sent on ${sentDate}. Customer has not replied yet.`;
+        } else {
+          const customVars = (lead?.custom_variables && typeof lead.custom_variables === "object") ? lead.custom_variables : {};
+          if (customVars.chat_summary && String(customVars.chat_summary).trim().length > 10) {
+            chatSummary = String(customVars.chat_summary).trim();
+          } else {
+            const { data: elSettings } = await supabaseClient
+              .from("elevenlabs_settings")
+              .select("openai_api_key")
+              .limit(1)
+              .maybeSingle();
+
+            const openaiKey = (elSettings?.openai_api_key || Deno.env.get("OPENAI_API_KEY") || "").trim();
+
+            if (openaiKey) {
+              try {
+                const formattedChat = meaningfulMsgs.slice(-25).map((m: any) => {
+                  const isCust = m.direction === "inbound" || m.sender_type === "contact";
+                  return `[${isCust ? "CUSTOMER" : "AGENT"}]: ${m.body.trim()}`;
+                }).join("\n");
+
+                const aiRes = await fetch("https://api.openai.com/v1/chat/completions", {
+                  method: "POST",
+                  headers: {
+                    "Authorization": `Bearer ${openaiKey}`,
+                    "Content-Type": "application/json",
+                  },
+                  body: JSON.stringify({
+                    model: "gpt-4o-mini",
+                    messages: [
+                      {
+                        role: "system",
+                        content: "You are an expert real estate sales assistant. Provide a concise 2-3 sentence executive summary of this WhatsApp conversation with the customer. Highlight: 1) What property/configuration they want, 2) Key budget/location preferences discussed, and 3) Next step/appointment details. Do not include any voice recordings or audio details."
+                      },
+                      {
+                        role: "user",
+                        content: formattedChat
+                      }
+                    ],
+                    temperature: 0.2,
+                    max_tokens: 220,
+                  }),
+                });
+
+                if (aiRes.ok) {
+                  const aiJson = await aiRes.json();
+                  const gen = aiJson.choices?.[0]?.message?.content?.trim();
+                  if (gen) chatSummary = gen;
+                }
+              } catch (aiErr) {
+                console.error("[Team Alert] OpenAI summarization error:", aiErr);
+              }
+            }
+
+            if (!chatSummary || chatSummary === "No prior WhatsApp conversation history.") {
+              const lastCust = inboundMsgs[inboundMsgs.length - 1]?.body?.trim() || "";
+              chatSummary = `Customer actively engaged on WhatsApp. Latest message: "${lastCust.substring(0, 150)}"`;
+            }
+          }
+        }
+      }
+
+      // 2. Format Lead Details & CRM Variables
+      const custName = contact?.name || lead?.title || `Lead ${contact?.phone_number || ""}`;
+      const custPhone = contact?.phone_number || "Not provided";
+      const formattedCallTime = formatHumanDateTime(callTime);
+      const stageName = lead?.stage?.name || lead?.stage_name || lead?.stage_slug || "Call Scheduled";
+
+      const mergedCustomVars: Record<string, any> = {
+        ...(lead?.custom_variables && typeof lead.custom_variables === "object" ? lead.custom_variables : {}),
+        ...extraVars,
+      };
+
+      const configVal = lead?.configuration || mergedCustomVars.configuration || mergedCustomVars.bhk || "-";
+      const budgetVal = lead?.budget || mergedCustomVars.budget || "-";
+      const locationVal = lead?.preferred_location || mergedCustomVars.preferred_location || mergedCustomVars.location || "-";
+      const timelineVal = lead?.timeline || mergedCustomVars.timeline || "-";
+
+      const ignoredVarKeys = new Set([
+        "preferred_call_time", "call_preferred_time", "preffered_call_time",
+        "chat_summary", "chat_summary_at", "all_conversation", "call_history",
+        "meta_message_id", "wamid", "is_collected", "configuration", "budget",
+        "preferred_location", "timeline", "location", "bhk"
+      ]);
+
+      const otherVarLines: string[] = [];
+      for (const [k, v] of Object.entries(mergedCustomVars)) {
+        if (!ignoredVarKeys.has(k) && v !== null && v !== undefined && String(v).trim() !== "") {
+          const displayKey = k.replace(/[_-]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+          otherVarLines.push(`• *${displayKey}:* ${String(v).trim()}`);
+        }
+      }
+
+      // 3. Assemble Clean WhatsApp Message
+      let messageText = `🚨 *NEW CALL SCHEDULED - LEAD ALERT*\n\n`;
+      messageText += `👤 *Customer Details:*\n`;
+      messageText += `• *Name:* ${custName}\n`;
+      messageText += `• *Phone:* +${custPhone}\n`;
+      messageText += `• *Current Stage:* ${stageName}\n\n`;
+      messageText += `📅 *Scheduled Call Time:*\n`;
+      messageText += `👉 *${formattedCallTime}*\n\n`;
+      messageText += `📊 *Lead Requirements & Variables:*\n`;
+      messageText += `• *Configuration:* ${configVal}\n`;
+      messageText += `• *Budget:* ${budgetVal}\n`;
+      messageText += `• *Preferred Location:* ${locationVal}\n`;
+      messageText += `• *Timeline:* ${timelineVal}\n`;
+      if (otherVarLines.length > 0) {
+        messageText += otherVarLines.slice(0, 8).join("\n") + "\n";
+      }
+      messageText += `\n💬 *WhatsApp Conversation Summary:*\n`;
+      messageText += `${chatSummary}\n\n`;
+      messageText += `━━━━━━━━━━━━━━━━━━━━━\n`;
+      messageText += `⚡ _Automated Lead Notification via Livmore Realtors CRM_`;
+
+      // 4. Dispatch via Meta WhatsApp Cloud API (type: text)
+      const metaRes = await fetch(`https://graph.facebook.com/v21.0/${phoneNumberId}/messages`, {
+        method: "POST",
+        headers: {
+          "Authorization": `Bearer ${accessToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          messaging_product: "whatsapp",
+          recipient_type: "individual",
+          to: cleanTeamPhone,
+          type: "text",
+          text: {
+            preview_url: false,
+            body: messageText,
+          },
+        }),
+      });
+
+      const metaData = await metaRes.json();
+
+      if (metaRes.ok && metaData.messages?.[0]?.id) {
+        console.log(`[Team Alert] Successfully dispatched call notification to ${cleanTeamPhone}. WAMID: ${metaData.messages[0].id}`);
+        
+        // Log note in lead's CRM record
+        if (lead?.id) {
+          await supabaseClient.from("crm_notes").insert({
+            lead_id: lead.id,
+            author_name: "Team Call Alert",
+            content: `📱 WhatsApp call alert delivered to team member (${cleanTeamPhone}) for call at ${formattedCallTime}.`,
+          });
+        }
+
+        return {
+          success: true,
+          recipient: cleanTeamPhone,
+          message_id: metaData.messages[0].id,
+          chat_summary: chatSummary,
+        };
+      } else {
+        console.warn(`[Team Alert] Meta API failed to deliver alert to ${cleanTeamPhone}:`, metaData);
+        return {
+          success: false,
+          recipient: cleanTeamPhone,
+          error: metaData?.error?.message || "Meta API dispatch error",
+          code: metaData?.error?.code,
+        };
+      }
+    } catch (err: any) {
+      console.error("[Team Alert] Exception during team call notification:", err);
+      return { success: false, error: err?.message || String(err) };
+    }
+  }
+
   // Direct GET request for call history
   const queryPhone = reqUrl.searchParams.get("phone") || 
                      reqUrl.searchParams.get("phone_number") || 
@@ -998,6 +1243,70 @@ Deno.serve(async (req: Request) => {
         success: true, 
         message: "Inbound API authentication verified. Ready to receive outside agent requests.",
         authenticated_at: new Date().toISOString()
+      }), {
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
+    // Action: Test Team Member Call Alert
+    if (action === "test_team_call_alert" || action === "test_team_alert") {
+      const rawTargetPhone = body.phone || body.phone_number || body.mobile || body.mobile_number || autoSettings?.team_call_notification_phone;
+      if (!rawTargetPhone) {
+        return new Response(JSON.stringify({ 
+          error: "No phone number provided. Please enter a team member phone number in the request or in settings." 
+        }), {
+          status: 400,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      const mockLead = {
+        id: "test-alert-lead",
+        title: "Vikram Malhotra (Sample Lead)",
+        configuration: "3BHK Luxury High-Rise",
+        budget: "₹1.75 - ₹2.10 Cr",
+        preferred_location: "Whitefield, Bangalore",
+        timeline: "Next 30 Days",
+        stage: { name: "Call Scheduled" },
+        custom_variables: {
+          carpet_area: "1720 sqft",
+          lead_source: "AI Assistant (Test Alert)",
+          floor_preference: "10th floor or above",
+          chat_summary: "Customer enquired about 3BHK east-facing units in Tower B. Pre-qualified for HDFC home loan. Requested a consultation call with property specialist to review master plan and payment milestones."
+        }
+      };
+
+      const mockContact = {
+        name: "Vikram Malhotra",
+        phone_number: "919876543210"
+      };
+
+      const testCallTime = body.call_time || new Date(Date.now() + 3600000 * 2).toISOString();
+
+      const overrideAutoSettings = {
+        ...autoSettings,
+        team_call_notification_phone: rawTargetPhone,
+        is_team_call_notification_enabled: true
+      };
+
+      const alertRes = await notifyTeamMemberOfScheduledCall(
+        supabase,
+        metaSettings,
+        overrideAutoSettings,
+        mockLead,
+        mockContact,
+        testCallTime,
+        mockLead.custom_variables
+      );
+
+      return new Response(JSON.stringify({
+        success: alertRes.success ?? false,
+        recipient: alertRes.recipient || rawTargetPhone,
+        message_id: alertRes.message_id || null,
+        error: alertRes.error || null,
+        message: alertRes.success
+          ? `Test call alert sent to ${alertRes.recipient} successfully!`
+          : `Failed to send alert: ${alertRes.error || "Unknown Meta API error"}`
       }), {
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
@@ -3440,6 +3749,21 @@ Deno.serve(async (req: Request) => {
           });
           executionResult.call_scheduled_time = scheduledTime;
 
+          // Dispatch team WhatsApp alert for scheduled call
+          try {
+            await notifyTeamMemberOfScheduledCall(
+              supabase,
+              metaSettings,
+              autoSettings,
+              lead,
+              contact,
+              scheduledTime,
+              { call_agenda, reason }
+            );
+          } catch (tErr) {
+            console.error("[process_followup_action] Team call alert error:", tErr);
+          }
+
           // If scheduled for immediate execution (<= now), trigger call directly if auto-calling is enabled!
           if (isImmediate) {
             const { data: elSettings } = await supabase
@@ -3801,13 +4125,28 @@ Deno.serve(async (req: Request) => {
         return false;
       };
 
+      let ingestCallTime: string | null = null;
       for (const [rawKey, rawVal] of Object.entries(incomingVars)) {
         if (isEmptyValue(rawVal)) continue;
 
         const key = rawKey.trim();
         const valStr = typeof rawVal === "string" ? rawVal.trim() : rawVal;
 
-        if (dedicatedColumns.has(key)) {
+        const isCallKey = key === "preferred_call_time" || 
+                          key === "preffered_call_time" || 
+                          key === "call_preferred_time" || 
+                          key === "next_call_time" || 
+                          key === "call_time";
+
+        if (isCallKey) {
+          const parsedIso = parseDateToIso(valStr);
+          if (parsedIso) {
+            ingestCallTime = parsedIso;
+            leadUpdates.preferred_call_time = parsedIso;
+            existingCustomVars.preferred_call_time = parsedIso;
+            existingCustomVars.call_preferred_time = parsedIso;
+          }
+        } else if (dedicatedColumns.has(key)) {
           leadUpdates[key] = valStr;
         } else {
           existingCustomVars[key] = valStr;
@@ -3831,6 +4170,24 @@ Deno.serve(async (req: Request) => {
         .eq("id", curLead.id)
         .select("*, contact:contacts(*), stage:crm_stages(*)")
         .single();
+
+      // Trigger Team WhatsApp Call Alert if call time was scheduled/updated
+      let ingestTeamAlertResult: any = null;
+      if (ingestCallTime) {
+        try {
+          ingestTeamAlertResult = await notifyTeamMemberOfScheduledCall(
+            supabase,
+            metaSettings,
+            autoSettings,
+            updatedLead || curLead,
+            contact,
+            ingestCallTime,
+            incomingVars
+          );
+        } catch (tErr) {
+          console.error("[ingest_lead] Team call alert error:", tErr);
+        }
+      }
 
       // 6. Conditional Template Sending Logic
       const templateName = body.template_name || body.template;
@@ -4074,6 +4431,7 @@ Deno.serve(async (req: Request) => {
           custom_variables: updatedLead?.custom_variables,
         },
         template_result: templateDispatchResult,
+        team_call_alert: ingestTeamAlertResult || undefined,
         message: templateSent
           ? `Lead ingested and WhatsApp template '${templateName}' dispatched successfully.`
           : (templateSkipReason || "Lead ingested successfully.")
@@ -4443,6 +4801,24 @@ Deno.serve(async (req: Request) => {
         });
       }
 
+      // Notify Team Member via WhatsApp when call time is scheduled or updated
+      let teamAlertResult: any = null;
+      if (callScheduleTime) {
+        try {
+          teamAlertResult = await notifyTeamMemberOfScheduledCall(
+            supabase,
+            metaSettings,
+            autoSettings,
+            { ...curLead, ...updates, custom_variables: existingCustomVars },
+            curLead.contact,
+            callScheduleTime,
+            incomingVars
+          );
+        } catch (alertErr) {
+          console.error("[update_lead] Team notification error:", alertErr);
+        }
+      }
+
       return new Response(JSON.stringify({ 
         success: true, 
         message: "Lead variables synchronized successfully",
@@ -4450,6 +4826,7 @@ Deno.serve(async (req: Request) => {
         lead: shouldReturnFull ? updatedLead : undefined,
         variables_updated: Object.keys(incomingVars),
         brochure_dispatched: shouldSendBrochure ? (brochureDispatchResult?.success ?? false) : undefined,
+        team_call_alert: teamAlertResult || undefined,
       }), {
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       });

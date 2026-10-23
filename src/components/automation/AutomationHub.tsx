@@ -13,6 +13,9 @@ import {
   Eye,
   EyeOff,
   Wand2,
+  PhoneCall,
+  Bell,
+  Users,
 } from 'lucide-react';
 import { supabase, getAutomationApiUrl } from '@/lib/supabase';
 import { cn } from '@/lib/utils';
@@ -40,6 +43,16 @@ export const AutomationHub: React.FC<AutomationHubProps> = ({
   const [isTestingInbound, setIsTestingInbound] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
+  // Team Member WhatsApp Call Alerts State
+  const [teamNotificationPhone, setTeamNotificationPhone] = useState(
+    automationSettings?.team_call_notification_phone || ''
+  );
+  const [isTeamNotificationEnabled, setIsTeamNotificationEnabled] = useState(
+    automationSettings?.is_team_call_notification_enabled ?? true
+  );
+  const [isSavingTeamAlert, setIsSavingTeamAlert] = useState(false);
+  const [isTestingTeamAlert, setIsTestingTeamAlert] = useState(false);
+
   const inboundEndpoint = getAutomationApiUrl();
 
   useEffect(() => {
@@ -51,6 +64,12 @@ export const AutomationHub: React.FC<AutomationHubProps> = ({
     }
     if (automationSettings?.is_outbound_enabled !== undefined) {
       setIsEnabled(automationSettings.is_outbound_enabled);
+    }
+    if (automationSettings?.team_call_notification_phone !== undefined) {
+      setTeamNotificationPhone(automationSettings.team_call_notification_phone || '');
+    }
+    if (automationSettings?.is_team_call_notification_enabled !== undefined) {
+      setIsTeamNotificationEnabled(automationSettings.is_team_call_notification_enabled);
     }
   }, [automationSettings]);
 
@@ -146,6 +165,68 @@ export const AutomationHub: React.FC<AutomationHubProps> = ({
       toastError(`Failed to save: ${msg}`);
     } finally {
       setIsSaving(false);
+    }
+  };
+
+  const handleSaveTeamAlert = async () => {
+    setIsSavingTeamAlert(true);
+    try {
+      const cleanPhone = teamNotificationPhone.trim();
+      const { error } = await supabase
+        .from('automation_settings')
+        .update({
+          team_call_notification_phone: cleanPhone || null,
+          is_team_call_notification_enabled: isTeamNotificationEnabled,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', automationSettings?.id);
+
+      if (error) throw error;
+
+      localStorage.setItem(
+        'livmore_team_call_alert_phone',
+        JSON.stringify({ phone: cleanPhone, enabled: isTeamNotificationEnabled })
+      );
+
+      onSettingsUpdated();
+      toastSuccess('Team call notification settings saved successfully!');
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Error updating team notification settings';
+      toastError(`Failed to save: ${msg}`);
+    } finally {
+      setIsSavingTeamAlert(false);
+    }
+  };
+
+  const handleTestTeamAlert = async () => {
+    if (!teamNotificationPhone.trim()) {
+      toastWarning('Please enter a team member WhatsApp phone number first.');
+      return;
+    }
+    setIsTestingTeamAlert(true);
+    try {
+      const response = await fetch(inboundEndpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-API-Key': inboundApiKey.trim(),
+        },
+        body: JSON.stringify({
+          action: 'test_team_call_alert',
+          phone_number: teamNotificationPhone.trim(),
+        }),
+      });
+      const data = await response.json();
+      if (response.ok && data.success) {
+        toastSuccess(`Test alert dispatched to ${data.recipient || teamNotificationPhone}! Check WhatsApp.`);
+      } else {
+        toastError(data.error || 'Failed to dispatch test alert. Ensure 24-hr message window is open.');
+      }
+    } catch (err) {
+      console.error('Test team alert error:', err);
+      toastError('Connection error sending test alert.');
+    } finally {
+      setIsTestingTeamAlert(false);
     }
   };
 
@@ -301,7 +382,8 @@ export const AutomationHub: React.FC<AutomationHubProps> = ({
         '🗓️ Format 3 (SQL Datetime): "2026-09-25 14:30:00".',
         '⚡ Format 4 (Unix Timestamp): 1790327400000 (ms) or 1790327400 (seconds).',
         '💡 Dual Variable Support: Send either "preferred_call_time" or "call_preferred_time". Both seamlessly map to the calling system.',
-        '🤖 Automated Voice Calling: Backend sets call_status="pending" and triggers the ElevenLabs Voice Agent at the scheduled time.'
+        '🤖 Automated Voice Calling: Backend sets call_status="pending" and triggers the ElevenLabs Voice Agent at the scheduled time.',
+        '🔔 Instant Team WhatsApp Alert: When preferred_call_time is updated by an AI agent or API, the system automatically sends a WhatsApp alert with lead variables and an AI chat summary to your configured team member.'
       ],
       headers: {
         'Content-Type': 'application/json',
@@ -667,6 +749,124 @@ export const AutomationHub: React.FC<AutomationHubProps> = ({
           <div className="pt-1 flex items-center space-x-2 text-[11px] text-muted-foreground">
             <ShieldCheck className="w-4 h-4 text-emerald-500 shrink-0" />
             <span>Authenticated via HTTP Header: <code className="bg-muted px-1.5 py-0.5 rounded text-foreground font-mono font-bold">X-API-Key</code> or <code className="bg-muted px-1.5 py-0.5 rounded text-foreground font-mono font-bold">Authorization: Bearer &lt;key&gt;</code></span>
+          </div>
+        </div>
+
+        {/* Card 3: Team Member WhatsApp Call Alerts */}
+        <div className="glass-panel border border-border bg-card/70 rounded-2xl p-6 shadow-sm space-y-5 lg:col-span-2">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-2 border-b border-border/50">
+            <div className="flex items-center space-x-3">
+              <div className="w-10 h-10 rounded-xl bg-purple-500/10 border border-purple-500/20 text-purple-500 flex items-center justify-center shadow-xs">
+                <Bell className="w-5 h-5" />
+              </div>
+              <div>
+                <div className="flex items-center space-x-2">
+                  <h2 className="text-base font-display font-semibold text-foreground">
+                    Team Member Call Alerts (WhatsApp Instant Notification)
+                  </h2>
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-purple-500/10 text-purple-400 border border-purple-500/20">
+                    Live Dispatch
+                  </span>
+                </div>
+                <p className="text-xs text-muted-foreground font-sans">
+                  Whenever an AI agent or inbound API sets or updates a lead's preferred call time, automatically send lead details, CRM variables, and an AI chat summary to this WhatsApp number.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center space-x-3 self-end sm:self-center">
+              <span className="text-xs font-semibold text-muted-foreground">
+                {isTeamNotificationEnabled ? 'Alerts Active' : 'Alerts Paused'}
+              </span>
+              <label className="relative inline-flex items-center cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={isTeamNotificationEnabled}
+                  onChange={(e) => setIsTeamNotificationEnabled(e.target.checked)}
+                  className="sr-only peer"
+                />
+                <div className="w-10 h-5 bg-muted peer-focus:outline-hidden rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-border after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-purple-600"></div>
+              </label>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 pt-1">
+            {/* Left: Input & Buttons */}
+            <div className="space-y-4">
+              <div>
+                <label className="text-xs font-semibold text-foreground block mb-1.5 flex items-center justify-between">
+                  <span>Team Member WhatsApp Phone Number</span>
+                  <span className="text-[11px] text-muted-foreground font-normal">e.g., 919876543210</span>
+                </label>
+                <div className="relative">
+                  <div className="absolute left-3.5 top-1/2 -translate-y-1/2 text-muted-foreground">
+                    <PhoneCall className="w-4 h-4 text-purple-400" />
+                  </div>
+                  <input
+                    type="tel"
+                    placeholder="919876543210 (Include country code)"
+                    value={teamNotificationPhone}
+                    onChange={(e) => setTeamNotificationPhone(e.target.value)}
+                    className="w-full pl-10 pr-3.5 py-2.5 bg-muted/40 border border-border rounded-xl text-xs font-mono text-foreground placeholder:text-muted-foreground focus:outline-hidden focus:ring-1 focus:ring-purple-500/40 focus:border-purple-500/50"
+                  />
+                </div>
+                <p className="text-[11px] text-muted-foreground mt-1.5 leading-normal">
+                  You can change this number anytime. When changed, future scheduled call appointments will immediately be delivered to this updated number.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3 pt-1">
+                <button
+                  type="button"
+                  onClick={handleTestTeamAlert}
+                  disabled={isTestingTeamAlert}
+                  className="px-3.5 py-2 rounded-lg border border-border bg-card hover:bg-muted text-xs font-semibold text-foreground transition-colors flex items-center space-x-2 cursor-pointer"
+                >
+                  <RefreshCw className={cn("w-3.5 h-3.5", isTestingTeamAlert && "animate-spin text-purple-400")} />
+                  <span>{isTestingTeamAlert ? 'Sending Test...' : 'Send Test Alert to WhatsApp'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleSaveTeamAlert}
+                  disabled={isSavingTeamAlert}
+                  className="px-4 py-2 rounded-lg bg-purple-600 hover:bg-purple-500 text-white text-xs font-bold shadow-sm transition-colors cursor-pointer flex items-center space-x-1.5"
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  <span>{isSavingTeamAlert ? 'Saving...' : 'Save Notification Number'}</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Right: What gets sent & 24h Window Notice */}
+            <div className="bg-muted/30 border border-border/80 rounded-xl p-4 space-y-3 text-xs">
+              <div className="flex items-center space-x-2 text-foreground font-semibold">
+                <Sparkles className="w-4 h-4 text-purple-400" />
+                <span>What Is Delivered In Each WhatsApp Alert:</span>
+              </div>
+              <ul className="space-y-1.5 text-muted-foreground text-[11.5px] leading-relaxed">
+                <li className="flex items-start space-x-1.5">
+                  <span className="text-purple-400 font-bold shrink-0">•</span>
+                  <span><strong>Customer Profile:</strong> Lead Name, Phone Number, and Current Pipeline Stage.</span>
+                </li>
+                <li className="flex items-start space-x-1.5">
+                  <span className="text-purple-400 font-bold shrink-0">•</span>
+                  <span><strong>Call Time:</strong> Exact scheduled call time formatted in Indian Standard Time (IST).</span>
+                </li>
+                <li className="flex items-start space-x-1.5">
+                  <span className="text-purple-400 font-bold shrink-0">•</span>
+                  <span><strong>All CRM Variables:</strong> Budget, BHK Configuration, Location, Timeline, and Custom Fields.</span>
+                </li>
+                <li className="flex items-start space-x-1.5">
+                  <span className="text-purple-400 font-bold shrink-0">•</span>
+                  <span><strong>AI WhatsApp Chat Summary:</strong> 2-3 sentence executive summary generated by OpenAI GPT-4o-mini (pure text, zero audio bloat).</span>
+                </li>
+              </ul>
+              <div className="pt-2.5 border-t border-border/60 flex items-start space-x-2 text-[11px] text-amber-500/90 dark:text-amber-400/90">
+                <ShieldCheck className="w-4 h-4 shrink-0 text-amber-400 mt-0.5" />
+                <span><strong>24-Hour Message Window Reminder:</strong> Have this team member send a WhatsApp message to your official WhatsApp number once every 24 hours to keep the messaging window open for direct alerts.</span>
+              </div>
+            </div>
           </div>
         </div>
 
