@@ -1199,7 +1199,21 @@ Deno.serve(async (req: Request) => {
   }
 
   try {
-    const apiKey = req.headers.get("x-api-key") || reqUrl.searchParams.get("api_key") || reqUrl.searchParams.get("apiKey");
+    let body: Record<string, any> = {};
+    try {
+      body = await req.json();
+    } catch {
+      body = {};
+    }
+
+    const apiKey = req.headers.get("x-api-key") || 
+                   req.headers.get("apikey") || 
+                   body.api_key || 
+                   body.apiKey || 
+                   body.key || 
+                   reqUrl.searchParams.get("api_key") || 
+                   reqUrl.searchParams.get("apiKey");
+
     const headerPhone = req.headers.get("x-phone-number") || 
                         req.headers.get("x-mobile-number") || 
                         req.headers.get("x-phone") || 
@@ -1217,12 +1231,16 @@ Deno.serve(async (req: Request) => {
       .limit(1)
       .maybeSingle();
 
-    // Authenticate: allow Supabase JWTs or external Inbound API Key
+    // Authenticate: allow Supabase JWTs, anon key, service key, or external Inbound API Key
     const authHeader = req.headers.get("authorization") || "";
-    const bearerToken = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+    const apikeyHeader = req.headers.get("apikey") || "";
+    const bearerToken = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : (apikeyHeader || "");
     const supabaseAnonKey = Deno.env.get("SUPABASE_ANON_KEY") || "";
     const supabaseServiceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
-    const isServiceOrAnon = (bearerToken && (bearerToken === supabaseAnonKey || bearerToken === supabaseServiceKey || bearerToken.includes("eyJ")));
+    const isServiceOrAnon = Boolean(
+      (bearerToken && (bearerToken === supabaseAnonKey || bearerToken === supabaseServiceKey || bearerToken.includes("eyJ"))) ||
+      (apikeyHeader && (apikeyHeader === supabaseAnonKey || apikeyHeader === supabaseServiceKey || apikeyHeader.includes("eyJ")))
+    );
 
     const validApiKey = autoSettings?.inbound_api_key || "liv_sec_53227e83b0416803263b1e1f645c302b";
     const providedKey = apiKey || (bearerToken && !isServiceOrAnon ? bearerToken : null);
@@ -1247,13 +1265,6 @@ Deno.serve(async (req: Request) => {
       .select("*")
       .limit(1)
       .maybeSingle();
-
-    let body: Record<string, any> = {};
-    try {
-      body = await req.json();
-    } catch {
-      body = {};
-    }
 
     const rawAction = String(body.action || headerAction || queryAction || "").trim();
     const normalizedAction = rawAction.toLowerCase().replace(/[\s\-_]+/g, "_");

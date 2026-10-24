@@ -25,7 +25,7 @@ import {
   RefreshCw,
   Trash2,
 } from 'lucide-react';
-import { supabase, getAutomationApiUrl } from '@/lib/supabase';
+import { supabase, getAutomationApiUrl, callAutomationApi } from '@/lib/supabase';
 import { cn, formatPhoneNumber } from '@/lib/utils';
 import { getStageColorStyles } from '@/lib/stages';
 import { CustomSelect } from '@/components/ui/CustomSelect';
@@ -104,23 +104,15 @@ export const LeadProfileModal: React.FC<LeadProfileModalProps> = ({
       const contactId = currentLead.contact_id || currentLead.contact?.id;
       const phone = currentLead.contact?.phone_number;
 
-      const apiUrl = getAutomationApiUrl();
-      const res = await fetch(apiUrl, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          action: 'delete_lead',
-          lead_id: currentLead.id,
-          contact_id: contactId,
-          phone_number: phone,
-        }),
+      const result = await callAutomationApi({
+        action: 'delete_lead',
+        lead_id: currentLead.id,
+        contact_id: contactId,
+        phone_number: phone,
       });
 
-      const data = await res.json();
-      if (!res.ok && !data.success) {
-        throw new Error(data.error || 'Failed to delete lead from database');
+      if (!result.success) {
+        throw new Error(result.error || 'Failed to delete lead from database');
       }
 
       toastSuccess('Junk lead and all related call & chat records permanently deleted.');

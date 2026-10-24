@@ -27,3 +27,36 @@ export const getEdgeFunctionUrl = (fnName: string): string => {
 export const getAutomationApiUrl = (): string => getEdgeFunctionUrl('automation-api');
 export const getMetaWebhookUrl = (): string => getEdgeFunctionUrl('meta-webhook');
 export const getElevenLabsWebhookUrl = (): string => getEdgeFunctionUrl('elevenlabs-webhook');
+
+export const callAutomationApi = async (body: Record<string, any>): Promise<{ success: boolean; data?: any; error?: string }> => {
+  try {
+    const { data, error } = await supabase.functions.invoke('automation-api', {
+      body,
+      headers: {
+        'X-API-Key': 'liv_sec_53227e83b0416803263b1e1f645c302b',
+      },
+    });
+
+    if (error) {
+      let errMsg = error.message;
+      try {
+        if ('context' in error && typeof (error as any).context?.json === 'function') {
+          const errJson = await (error as any).context.json();
+          if (errJson?.error) errMsg = errJson.error;
+        }
+      } catch {
+        // ignore
+      }
+      return { success: false, error: errMsg };
+    }
+
+    if (data && data.success === false) {
+      return { success: false, error: data.error || 'Request failed' };
+    }
+
+    return { success: true, data };
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : 'Network error calling automation API';
+    return { success: false, error: msg };
+  }
+};
