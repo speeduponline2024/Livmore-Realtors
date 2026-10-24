@@ -12,6 +12,15 @@ export interface MetaSettings {
   updated_at: string;
 }
 
+export interface TeamNotificationRecipient {
+  id: string;
+  name: string;
+  phone: string;
+  is_enabled: boolean;
+  notify_on_call?: boolean;
+  notify_on_site_visit?: boolean;
+}
+
 export interface AutomationSettings {
   id: string;
   outbound_webhook_url: string | null;
@@ -22,6 +31,7 @@ export interface AutomationSettings {
   is_outbound_enabled: boolean;
   team_call_notification_phone?: string | null;
   is_team_call_notification_enabled?: boolean;
+  team_notification_recipients?: TeamNotificationRecipient[] | null;
   supabase_project_url?: string | null;
   supabase_anon_key?: string | null;
   created_at: string;

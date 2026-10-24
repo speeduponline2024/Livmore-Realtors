@@ -885,28 +885,49 @@ Deno.serve(async (req: Request) => {
     }
   }
 
-  // Helper: Dispatch WhatsApp alert to team member when a call is scheduled or updated
-  async function notifyTeamMemberOfScheduledCall(
+  // Helper: Dispatch WhatsApp alert to ALL active team members when a call or site visit is scheduled/updated
+  async function notifyTeamMembersOfAppointment(
     supabaseClient: any,
     metaCreds: any,
     autoCfg: any,
     lead: any,
     contact: any,
-    callTime: string,
+    appointmentType: "call" | "site_visit",
+    appointmentTime: string,
     extraVars: Record<string, any> = {}
   ) {
     try {
-      const teamPhone = autoCfg?.team_call_notification_phone;
-      const isEnabled = autoCfg?.is_team_call_notification_enabled ?? true;
-
-      if (!isEnabled || !teamPhone || !String(teamPhone).trim()) {
-        console.log("[Team Alert] Notification skipped: Team member phone not set or alerts disabled.");
-        return { skipped: true, reason: "Team phone not configured or notifications disabled" };
+      const isMasterEnabled = autoCfg?.is_team_call_notification_enabled ?? true;
+      if (!isMasterEnabled) {
+        console.log("[Team Alert] Notification skipped: Team notifications globally disabled.");
+        return { skipped: true, reason: "Team notifications globally disabled" };
       }
 
-      let cleanTeamPhone = String(teamPhone).replace(/\D/g, "");
-      if (cleanTeamPhone.length === 10) {
-        cleanTeamPhone = `91${cleanTeamPhone}`;
+      // Collect all active recipients
+      let recipients: Array<{ id?: string; name?: string; phone: string }> = [];
+
+      if (Array.isArray(autoCfg?.team_notification_recipients) && autoCfg.team_notification_recipients.length > 0) {
+        recipients = autoCfg.team_notification_recipients
+          .filter((r: any) => r && r.is_enabled !== false && String(r.phone || "").trim().length > 0)
+          .map((r: any) => ({
+            id: r.id,
+            name: r.name || "Team Member",
+            phone: String(r.phone).trim(),
+          }));
+      }
+
+      // Fallback to legacy single phone if no recipients in array
+      if (recipients.length === 0 && autoCfg?.team_call_notification_phone) {
+        recipients.push({
+          id: "default",
+          name: "Team Lead",
+          phone: String(autoCfg.team_call_notification_phone).trim(),
+        });
+      }
+
+      if (recipients.length === 0) {
+        console.log("[Team Alert] Notification skipped: No active team member numbers configured.");
+        return { skipped: true, reason: "No active team numbers configured" };
       }
 
       const phoneNumberId = metaCreds?.phone_number_id;
@@ -1002,8 +1023,9 @@ Deno.serve(async (req: Request) => {
       // 2. Format Lead Details & CRM Variables
       const custName = contact?.name || lead?.title || `Lead ${contact?.phone_number || ""}`;
       const custPhone = contact?.phone_number || "Not provided";
-      const formattedCallTime = formatHumanDateTime(callTime);
-      const stageName = lead?.stage?.name || lead?.stage_name || lead?.stage_slug || "Call Scheduled";
+      const formattedApptTime = formatHumanDateTime(appointmentTime);
+      const isSiteVisit = appointmentType === "site_visit";
+      const stageName = lead?.stage?.name || lead?.stage_name || lead?.stage_slug || (isSiteVisit ? "Site Visit Scheduled" : "Call Scheduled");
 
       const mergedCustomVars: Record<string, any> = {
         ...(lead?.custom_variables && typeof lead.custom_variables === "object" ? lead.custom_variables : {}),
@@ -1017,6 +1039,7 @@ Deno.serve(async (req: Request) => {
 
       const ignoredVarKeys = new Set([
         "preferred_call_time", "call_preferred_time", "preffered_call_time",
+        "site_visit_time", "site_visit_datetime", "site_visit_scheduled",
         "chat_summary", "chat_summary_at", "all_conversation", "call_history",
         "meta_message_id", "wamid", "is_collected", "configuration", "budget",
         "preferred_location", "timeline", "location", "bhk"
@@ -1031,13 +1054,18 @@ Deno.serve(async (req: Request) => {
       }
 
       // 3. Assemble Clean WhatsApp Message
-      let messageText = `🚨 *NEW CALL SCHEDULED - LEAD ALERT*\n\n`;
+      const headerTitle = isSiteVisit 
+        ? `🏡 *NEW SITE VISIT SCHEDULED - LEAD ALERT*` 
+        : `🚨 *NEW CALL SCHEDULED - LEAD ALERT*`;
+      const apptLabel = isSiteVisit ? `Scheduled Site Visit Time` : `Scheduled Call Time`;
+
+      let messageText = `${headerTitle}\n\n`;
       messageText += `👤 *Customer Details:*\n`;
       messageText += `• *Name:* ${custName}\n`;
       messageText += `• *Phone:* +${custPhone}\n`;
       messageText += `• *Current Stage:* ${stageName}\n\n`;
-      messageText += `📅 *Scheduled Call Time:*\n`;
-      messageText += `👉 *${formattedCallTime}*\n\n`;
+      messageText += `📅 *${apptLabel}:*\n`;
+      messageText += `👉 *${formattedApptTime}*\n\n`;
       messageText += `📊 *Lead Requirements & Variables:*\n`;
       messageText += `• *Configuration:* ${configVal}\n`;
       messageText += `• *Budget:* ${budgetVal}\n`;
@@ -1049,60 +1077,108 @@ Deno.serve(async (req: Request) => {
       messageText += `\n💬 *WhatsApp Conversation Summary:*\n`;
       messageText += `${chatSummary}\n\n`;
       messageText += `━━━━━━━━━━━━━━━━━━━━━\n`;
-      messageText += `⚡ _Automated Lead Notification via Livmore Realtors CRM_`;
+      messageText += `⚡ _Automated Appointment Alert via Livmore Realtors CRM_`;
 
-      // 4. Dispatch via Meta WhatsApp Cloud API (type: text)
-      const metaRes = await fetch(`https://graph.facebook.com/v21.0/${phoneNumberId}/messages`, {
-        method: "POST",
-        headers: {
-          "Authorization": `Bearer ${accessToken}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          messaging_product: "whatsapp",
-          recipient_type: "individual",
-          to: cleanTeamPhone,
-          type: "text",
-          text: {
-            preview_url: false,
-            body: messageText,
-          },
-        }),
-      });
+      // 4. Dispatch via Meta WhatsApp Cloud API to ALL active recipients
+      const dispatchResults: Array<{ recipient: string; name?: string; success: boolean; message_id?: string; error?: string }> = [];
 
-      const metaData = await metaRes.json();
-
-      if (metaRes.ok && metaData.messages?.[0]?.id) {
-        console.log(`[Team Alert] Successfully dispatched call notification to ${cleanTeamPhone}. WAMID: ${metaData.messages[0].id}`);
-        
-        // Log note in lead's CRM record
-        if (lead?.id) {
-          await supabaseClient.from("crm_notes").insert({
-            lead_id: lead.id,
-            author_name: "Team Call Alert",
-            content: `📱 WhatsApp call alert delivered to team member (${cleanTeamPhone}) for call at ${formattedCallTime}.`,
-          });
+      for (const recipient of recipients) {
+        let cleanTeamPhone = String(recipient.phone).replace(/\D/g, "");
+        if (cleanTeamPhone.length === 10) {
+          cleanTeamPhone = `91${cleanTeamPhone}`;
         }
 
-        return {
-          success: true,
-          recipient: cleanTeamPhone,
-          message_id: metaData.messages[0].id,
-          chat_summary: chatSummary,
-        };
-      } else {
-        console.warn(`[Team Alert] Meta API failed to deliver alert to ${cleanTeamPhone}:`, metaData);
-        return {
-          success: false,
-          recipient: cleanTeamPhone,
-          error: metaData?.error?.message || "Meta API dispatch error",
-          code: metaData?.error?.code,
-        };
+        try {
+          const metaRes = await fetch(`https://graph.facebook.com/v21.0/${phoneNumberId}/messages`, {
+            method: "POST",
+            headers: {
+              "Authorization": `Bearer ${accessToken}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              messaging_product: "whatsapp",
+              recipient_type: "individual",
+              to: cleanTeamPhone,
+              type: "text",
+              text: {
+                preview_url: false,
+                body: messageText,
+              },
+            }),
+          });
+
+          const metaData = await metaRes.json();
+          if (metaRes.ok && metaData.messages?.[0]?.id) {
+            console.log(`[Team Alert] Sent ${appointmentType} notification to ${recipient.name || ""} (${cleanTeamPhone}). WAMID: ${metaData.messages[0].id}`);
+            dispatchResults.push({
+              recipient: cleanTeamPhone,
+              name: recipient.name,
+              success: true,
+              message_id: metaData.messages[0].id,
+            });
+          } else {
+            console.warn(`[Team Alert] Meta API failed for ${cleanTeamPhone}:`, metaData);
+            dispatchResults.push({
+              recipient: cleanTeamPhone,
+              name: recipient.name,
+              success: false,
+              error: metaData?.error?.message || "Meta API dispatch error",
+            });
+          }
+        } catch (postErr: any) {
+          dispatchResults.push({
+            recipient: cleanTeamPhone,
+            name: recipient.name,
+            success: false,
+            error: postErr?.message || String(postErr),
+          });
+        }
       }
+
+      const successCount = dispatchResults.filter((r) => r.success).length;
+
+      // Log note in lead's CRM record
+      if (lead?.id && successCount > 0) {
+        await supabaseClient.from("crm_notes").insert({
+          lead_id: lead.id,
+          author_name: "Team Appointment Alert",
+          content: `📱 WhatsApp ${isSiteVisit ? "site visit" : "call"} alert delivered to ${successCount} team member(s) (${dispatchResults.filter((r) => r.success).map((r) => r.recipient).join(", ")}) for ${formattedApptTime}.`,
+        });
+      }
+
+      return {
+        success: successCount > 0,
+        total_recipients: recipients.length,
+        delivered_count: successCount,
+        results: dispatchResults,
+        chat_summary: chatSummary,
+      };
     } catch (err: any) {
-      console.error("[Team Alert] Exception during team call notification:", err);
+      console.error("[Team Alert] Exception during appointment notification:", err);
       return { success: false, error: err?.message || String(err) };
     }
+  }
+
+  // Backward compatibility alias for any existing calls
+  async function notifyTeamMemberOfScheduledCall(
+    supabaseClient: any,
+    metaCreds: any,
+    autoCfg: any,
+    lead: any,
+    contact: any,
+    callTime: string,
+    extraVars: Record<string, any> = {}
+  ) {
+    return await notifyTeamMembersOfAppointment(
+      supabaseClient,
+      metaCreds,
+      autoCfg,
+      lead,
+      contact,
+      "call",
+      callTime,
+      extraVars
+    );
   }
 
   // Direct GET request for call history
@@ -1250,10 +1326,31 @@ Deno.serve(async (req: Request) => {
 
     // Action: Test Team Member Call Alert
     if (action === "test_team_call_alert" || action === "test_team_alert") {
-      const rawTargetPhone = body.phone || body.phone_number || body.mobile || body.mobile_number || autoSettings?.team_call_notification_phone;
-      if (!rawTargetPhone) {
+      const rawTargetPhone = body.phone || body.phone_number || body.mobile || body.mobile_number;
+      const apptType = body.appointment_type === "site_visit" ? "site_visit" : "call";
+
+      let testRecipients = autoSettings?.team_notification_recipients;
+      if (rawTargetPhone) {
+        testRecipients = [{
+          id: "test",
+          name: body.name || "Test Team Member",
+          phone: rawTargetPhone,
+          is_enabled: true,
+        }];
+      } else if (!testRecipients || !Array.isArray(testRecipients) || testRecipients.length === 0) {
+        if (autoSettings?.team_call_notification_phone) {
+          testRecipients = [{
+            id: "default",
+            name: "Team Lead",
+            phone: autoSettings.team_call_notification_phone,
+            is_enabled: true,
+          }];
+        }
+      }
+
+      if (!testRecipients || testRecipients.length === 0) {
         return new Response(JSON.stringify({ 
-          error: "No phone number provided. Please enter a team member phone number in the request or in settings." 
+          error: "No team member numbers configured. Please add a team member phone number in settings or pass 'phone_number' in the test request." 
         }), {
           status: 400,
           headers: { ...corsHeaders, "Content-Type": "application/json" },
@@ -1267,12 +1364,12 @@ Deno.serve(async (req: Request) => {
         budget: "₹1.75 - ₹2.10 Cr",
         preferred_location: "Whitefield, Bangalore",
         timeline: "Next 30 Days",
-        stage: { name: "Call Scheduled" },
+        stage: { name: apptType === "site_visit" ? "Site Visit Scheduled" : "Call Scheduled" },
         custom_variables: {
           carpet_area: "1720 sqft",
           lead_source: "AI Assistant (Test Alert)",
           floor_preference: "10th floor or above",
-          chat_summary: "Customer enquired about 3BHK east-facing units in Tower B. Pre-qualified for HDFC home loan. Requested a consultation call with property specialist to review master plan and payment milestones."
+          chat_summary: "Customer enquired about 3BHK east-facing units in Tower B. Pre-qualified for HDFC home loan. Requested an appointment to review master plan and unit inventory."
         }
       };
 
@@ -1281,32 +1378,150 @@ Deno.serve(async (req: Request) => {
         phone_number: "919876543210"
       };
 
-      const testCallTime = body.call_time || new Date(Date.now() + 3600000 * 2).toISOString();
+      const testApptTime = body.call_time || body.site_visit_time || new Date(Date.now() + 3600000 * 2).toISOString();
 
       const overrideAutoSettings = {
         ...autoSettings,
-        team_call_notification_phone: rawTargetPhone,
+        team_notification_recipients: testRecipients,
         is_team_call_notification_enabled: true
       };
 
-      const alertRes = await notifyTeamMemberOfScheduledCall(
+      const alertRes = await notifyTeamMembersOfAppointment(
         supabase,
         metaSettings,
         overrideAutoSettings,
         mockLead,
         mockContact,
-        testCallTime,
+        apptType,
+        testApptTime,
         mockLead.custom_variables
       );
 
       return new Response(JSON.stringify({
         success: alertRes.success ?? false,
-        recipient: alertRes.recipient || rawTargetPhone,
-        message_id: alertRes.message_id || null,
+        total_recipients: alertRes.total_recipients || 0,
+        delivered_count: alertRes.delivered_count || 0,
+        results: alertRes.results || [],
         error: alertRes.error || null,
         message: alertRes.success
-          ? `Test call alert sent to ${alertRes.recipient} successfully!`
-          : `Failed to send alert: ${alertRes.error || "Unknown Meta API error"}`
+          ? `Test alert dispatched to ${alertRes.delivered_count} team recipient(s)!`
+          : `Failed to dispatch test alert: ${alertRes.error || "Unknown error"}`
+      }), {
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
+    // Action: Delete Junk Lead (Permanently erase lead, calls, chats, tasks, notes, and contacts)
+    if (action === "delete_lead" || action === "delete_crm_lead" || action === "remove_lead") {
+      const targetLeadId = body.lead_id || headerLeadId || reqUrl.searchParams.get("lead_id");
+      const targetPhone = body.phone || body.phone_number || body.mobile || body.mobile_number || headerPhone || reqUrl.searchParams.get("phone");
+      let targetContactId = body.contact_id || reqUrl.searchParams.get("contact_id");
+
+      let resolvedLead: any = null;
+      if (targetLeadId) {
+        const { data: ld } = await supabase
+          .from("crm_leads")
+          .select("id, contact_id, title, contact:contacts(id, phone_number, name)")
+          .eq("id", targetLeadId)
+          .maybeSingle();
+        resolvedLead = ld;
+        if (ld?.contact_id) targetContactId = ld.contact_id;
+      }
+
+      if (!resolvedLead && targetPhone) {
+        const cleanPhone = String(targetPhone).replace(/\D/g, "");
+        const last10 = cleanPhone.slice(-10);
+        const { data: ct } = await supabase
+          .from("contacts")
+          .select("id, phone_number, name")
+          .or(`phone_number.eq.${cleanPhone},phone_number.ilike.%${last10}%`)
+          .maybeSingle();
+        if (ct?.id) {
+          targetContactId = ct.id;
+          const { data: ld } = await supabase
+            .from("crm_leads")
+            .select("id, contact_id, title")
+            .eq("contact_id", ct.id)
+            .maybeSingle();
+          resolvedLead = ld;
+        }
+      }
+
+      const finalLeadId = resolvedLead?.id || targetLeadId;
+      const finalContactId = targetContactId || resolvedLead?.contact_id;
+      const rawPhone = resolvedLead?.contact?.phone_number || targetPhone;
+      const cleanPhone = rawPhone ? String(rawPhone).replace(/\D/g, "") : null;
+
+      if (!finalLeadId && !finalContactId) {
+        return new Response(JSON.stringify({
+          error: "Missing required parameter: lead_id, contact_id, or phone_number"
+        }), {
+          status: 400,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      console.log(`[delete_lead] Permanently deleting junk lead: leadId=${finalLeadId}, contactId=${finalContactId}, phone=${cleanPhone}`);
+
+      // 1. Delete CRM tasks
+      if (finalLeadId) {
+        await supabase.from("crm_tasks").delete().eq("lead_id", finalLeadId);
+      }
+
+      // 2. Delete CRM notes
+      if (finalLeadId) {
+        await supabase.from("crm_notes").delete().eq("lead_id", finalLeadId);
+      }
+
+      // 3. Delete call logs (by lead_id, contact_id, or phone)
+      if (finalLeadId) {
+        await supabase.from("call_logs").delete().eq("lead_id", finalLeadId);
+      }
+      if (finalContactId) {
+        await supabase.from("call_logs").delete().eq("contact_id", finalContactId);
+      }
+      if (cleanPhone) {
+        const last10 = cleanPhone.slice(-10);
+        await supabase.from("call_logs").delete().or(`to_number.eq.${cleanPhone},to_number.ilike.%${last10}%`);
+      }
+
+      // 4. Delete messages & conversations
+      if (finalContactId) {
+        const { data: convs } = await supabase
+          .from("conversations")
+          .select("id")
+          .eq("contact_id", finalContactId);
+
+        const convIds = (convs || []).map((c: any) => c.id);
+        if (convIds.length > 0) {
+          await supabase.from("messages").delete().in("conversation_id", convIds);
+        }
+        await supabase.from("messages").delete().eq("contact_id", finalContactId);
+        await supabase.from("conversations").delete().eq("contact_id", finalContactId);
+      }
+
+      // 5. Delete from n8n_chat_histories if exists
+      if (cleanPhone) {
+        await supabase.from("n8n_chat_histories").delete().eq("phone_number", cleanPhone);
+      }
+
+      // 6. Delete crm_leads record
+      if (finalLeadId) {
+        await supabase.from("crm_leads").delete().eq("id", finalLeadId);
+      } else if (finalContactId) {
+        await supabase.from("crm_leads").delete().eq("contact_id", finalContactId);
+      }
+
+      // 7. Delete contacts record
+      if (finalContactId) {
+        await supabase.from("contacts").delete().eq("id", finalContactId);
+      }
+
+      return new Response(JSON.stringify({
+        success: true,
+        message: "Junk lead and all related call history, WhatsApp chats, tasks, and notes permanently deleted.",
+        deleted_lead_id: finalLeadId || null,
+        deleted_contact_id: finalContactId || null,
       }), {
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
@@ -4126,6 +4341,7 @@ Deno.serve(async (req: Request) => {
       };
 
       let ingestCallTime: string | null = null;
+      let ingestSiteVisitTime: string | null = null;
       for (const [rawKey, rawVal] of Object.entries(incomingVars)) {
         if (isEmptyValue(rawVal)) continue;
 
@@ -4138,6 +4354,10 @@ Deno.serve(async (req: Request) => {
                           key === "next_call_time" || 
                           key === "call_time";
 
+        const isSiteVisitKey = key === "site_visit_time" || 
+                               key === "site_visit_datetime" || 
+                               key === "site_visit";
+
         if (isCallKey) {
           const parsedIso = parseDateToIso(valStr);
           if (parsedIso) {
@@ -4146,6 +4366,12 @@ Deno.serve(async (req: Request) => {
             existingCustomVars.preferred_call_time = parsedIso;
             existingCustomVars.call_preferred_time = parsedIso;
           }
+        } else if (isSiteVisitKey) {
+          const parsedIso = parseDateToIso(valStr);
+          ingestSiteVisitTime = parsedIso || String(valStr);
+          existingCustomVars.site_visit_time = ingestSiteVisitTime;
+          existingCustomVars.site_visit_datetime = ingestSiteVisitTime;
+          existingCustomVars.site_visit_scheduled = true;
         } else if (dedicatedColumns.has(key)) {
           leadUpdates[key] = valStr;
         } else {
@@ -4171,21 +4397,39 @@ Deno.serve(async (req: Request) => {
         .select("*, contact:contacts(*), stage:crm_stages(*)")
         .single();
 
-      // Trigger Team WhatsApp Call Alert if call time was scheduled/updated
+      // Trigger Team WhatsApp Appointment Alert if call or site visit was scheduled/updated
       let ingestTeamAlertResult: any = null;
       if (ingestCallTime) {
         try {
-          ingestTeamAlertResult = await notifyTeamMemberOfScheduledCall(
+          ingestTeamAlertResult = await notifyTeamMembersOfAppointment(
             supabase,
             metaSettings,
             autoSettings,
             updatedLead || curLead,
             contact,
+            "call",
             ingestCallTime,
             incomingVars
           );
         } catch (tErr) {
           console.error("[ingest_lead] Team call alert error:", tErr);
+        }
+      }
+      if (ingestSiteVisitTime) {
+        try {
+          const svRes = await notifyTeamMembersOfAppointment(
+            supabase,
+            metaSettings,
+            autoSettings,
+            updatedLead || curLead,
+            contact,
+            "site_visit",
+            ingestSiteVisitTime,
+            incomingVars
+          );
+          if (!ingestTeamAlertResult) ingestTeamAlertResult = svRes;
+        } catch (tErr) {
+          console.error("[ingest_lead] Team site visit alert error:", tErr);
         }
       }
 
@@ -4801,21 +5045,40 @@ Deno.serve(async (req: Request) => {
         });
       }
 
-      // Notify Team Member via WhatsApp when call time is scheduled or updated
+      // Notify Team Members via WhatsApp when call time or site visit is scheduled or updated
       let teamAlertResult: any = null;
       if (callScheduleTime) {
         try {
-          teamAlertResult = await notifyTeamMemberOfScheduledCall(
+          teamAlertResult = await notifyTeamMembersOfAppointment(
             supabase,
             metaSettings,
             autoSettings,
             { ...curLead, ...updates, custom_variables: existingCustomVars },
             curLead.contact,
+            "call",
             callScheduleTime,
             incomingVars
           );
         } catch (alertErr) {
-          console.error("[update_lead] Team notification error:", alertErr);
+          console.error("[update_lead] Team call notification error:", alertErr);
+        }
+      }
+
+      if (siteVisitScheduleTime) {
+        try {
+          const svAlertRes = await notifyTeamMembersOfAppointment(
+            supabase,
+            metaSettings,
+            autoSettings,
+            { ...curLead, ...updates, custom_variables: existingCustomVars },
+            curLead.contact,
+            "site_visit",
+            siteVisitScheduleTime,
+            incomingVars
+          );
+          if (!teamAlertResult) teamAlertResult = svAlertRes;
+        } catch (alertErr) {
+          console.error("[update_lead] Team site visit notification error:", alertErr);
         }
       }
 
@@ -4827,6 +5090,7 @@ Deno.serve(async (req: Request) => {
         variables_updated: Object.keys(incomingVars),
         brochure_dispatched: shouldSendBrochure ? (brochureDispatchResult?.success ?? false) : undefined,
         team_call_alert: teamAlertResult || undefined,
+        team_appointment_alert: teamAlertResult || undefined,
       }), {
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       });

@@ -16,11 +16,16 @@ import {
   PhoneCall,
   Bell,
   Users,
+  Plus,
+  Trash2,
+  UserPlus,
+  Phone,
+  User,
 } from 'lucide-react';
 import { supabase, getAutomationApiUrl } from '@/lib/supabase';
-import { cn } from '@/lib/utils';
+import { cn, formatPhoneNumber } from '@/lib/utils';
 import { useToast } from '@/context/ToastContext';
-import type { AutomationSettings } from '@/types/database';
+import type { AutomationSettings, TeamNotificationRecipient } from '@/types/database';
 
 interface AutomationHubProps {
   automationSettings: AutomationSettings | null;
@@ -43,15 +48,29 @@ export const AutomationHub: React.FC<AutomationHubProps> = ({
   const [isTestingInbound, setIsTestingInbound] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
-  // Team Member WhatsApp Call Alerts State
-  const [teamNotificationPhone, setTeamNotificationPhone] = useState(
-    automationSettings?.team_call_notification_phone || ''
-  );
+  // Multi-Recipient Team Member WhatsApp Alerts State
+  const [recipients, setRecipients] = useState<TeamNotificationRecipient[]>(() => {
+    if (automationSettings?.team_notification_recipients && Array.isArray(automationSettings.team_notification_recipients)) {
+      return automationSettings.team_notification_recipients;
+    }
+    if (automationSettings?.team_call_notification_phone) {
+      return [{
+        id: '1',
+        name: 'Primary Team Member',
+        phone: automationSettings.team_call_notification_phone,
+        is_enabled: automationSettings.is_team_call_notification_enabled ?? true,
+      }];
+    }
+    return [];
+  });
+
   const [isTeamNotificationEnabled, setIsTeamNotificationEnabled] = useState(
     automationSettings?.is_team_call_notification_enabled ?? true
   );
+  const [newMemberName, setNewMemberName] = useState('');
+  const [newMemberPhone, setNewMemberPhone] = useState('');
   const [isSavingTeamAlert, setIsSavingTeamAlert] = useState(false);
-  const [isTestingTeamAlert, setIsTestingTeamAlert] = useState(false);
+  const [testingRecipientId, setTestingRecipientId] = useState<string | null>(null);
 
   const inboundEndpoint = getAutomationApiUrl();
 
@@ -65,8 +84,15 @@ export const AutomationHub: React.FC<AutomationHubProps> = ({
     if (automationSettings?.is_outbound_enabled !== undefined) {
       setIsEnabled(automationSettings.is_outbound_enabled);
     }
-    if (automationSettings?.team_call_notification_phone !== undefined) {
-      setTeamNotificationPhone(automationSettings.team_call_notification_phone || '');
+    if (automationSettings?.team_notification_recipients && Array.isArray(automationSettings.team_notification_recipients)) {
+      setRecipients(automationSettings.team_notification_recipients);
+    } else if (automationSettings?.team_call_notification_phone) {
+      setRecipients([{
+        id: '1',
+        name: 'Primary Team Member',
+        phone: automationSettings.team_call_notification_phone,
+        is_enabled: automationSettings.is_team_call_notification_enabled ?? true,
+      }]);
     }
     if (automationSettings?.is_team_call_notification_enabled !== undefined) {
       setIsTeamNotificationEnabled(automationSettings.is_team_call_notification_enabled);
@@ -168,14 +194,58 @@ export const AutomationHub: React.FC<AutomationHubProps> = ({
     }
   };
 
+  const handleAddRecipient = () => {
+    const trimmedName = newMemberName.trim();
+    let cleanPhone = newMemberPhone.replace(/\D/g, '');
+    if (!trimmedName) {
+      toastWarning('Please enter a team member name.');
+      return;
+    }
+    if (cleanPhone.length < 10) {
+      toastWarning('Please enter a valid WhatsApp phone number (minimum 10 digits).');
+      return;
+    }
+    if (cleanPhone.length === 10) {
+      cleanPhone = `91${cleanPhone}`;
+    }
+
+    const newRec: TeamNotificationRecipient = {
+      id: `tm_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+      name: trimmedName,
+      phone: cleanPhone,
+      is_enabled: true,
+      notify_on_call: true,
+      notify_on_site_visit: true,
+    };
+
+    setRecipients(prev => [...prev, newRec]);
+    setNewMemberName('');
+    setNewMemberPhone('');
+    toastSuccess(`Added ${trimmedName}. Click "Save All Team Members" to persist.`);
+  };
+
+  const handleToggleRecipient = (id: string) => {
+    setRecipients(prev =>
+      prev.map(r => (r.id === id ? { ...r, is_enabled: !r.is_enabled } : r))
+    );
+  };
+
+  const handleDeleteRecipient = (id: string) => {
+    setRecipients(prev => prev.filter(r => r.id !== id));
+    toastSuccess('Member removed. Click "Save All Team Members" to save.');
+  };
+
   const handleSaveTeamAlert = async () => {
     setIsSavingTeamAlert(true);
     try {
-      const cleanPhone = teamNotificationPhone.trim();
+      const activePhones = recipients.filter(r => r.is_enabled).map(r => r.phone);
+      const fallbackPhone = activePhones[0] || recipients[0]?.phone || null;
+
       const { error } = await supabase
         .from('automation_settings')
         .update({
-          team_call_notification_phone: cleanPhone || null,
+          team_notification_recipients: recipients,
+          team_call_notification_phone: fallbackPhone,
           is_team_call_notification_enabled: isTeamNotificationEnabled,
           updated_at: new Date().toISOString(),
         })
@@ -183,13 +253,10 @@ export const AutomationHub: React.FC<AutomationHubProps> = ({
 
       if (error) throw error;
 
-      localStorage.setItem(
-        'livmore_team_call_alert_phone',
-        JSON.stringify({ phone: cleanPhone, enabled: isTeamNotificationEnabled })
-      );
+      localStorage.setItem('livmore_team_recipients_cache', JSON.stringify(recipients));
 
       onSettingsUpdated();
-      toastSuccess('Team call notification settings saved successfully!');
+      toastSuccess('Team notification members & settings saved successfully!');
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Error updating team notification settings';
       toastError(`Failed to save: ${msg}`);
@@ -198,12 +265,8 @@ export const AutomationHub: React.FC<AutomationHubProps> = ({
     }
   };
 
-  const handleTestTeamAlert = async () => {
-    if (!teamNotificationPhone.trim()) {
-      toastWarning('Please enter a team member WhatsApp phone number first.');
-      return;
-    }
-    setIsTestingTeamAlert(true);
+  const handleTestRecipient = async (rec: TeamNotificationRecipient) => {
+    setTestingRecipientId(rec.id);
     try {
       const response = await fetch(inboundEndpoint, {
         method: 'POST',
@@ -213,12 +276,14 @@ export const AutomationHub: React.FC<AutomationHubProps> = ({
         },
         body: JSON.stringify({
           action: 'test_team_call_alert',
-          phone_number: teamNotificationPhone.trim(),
+          phone_number: rec.phone,
+          name: rec.name,
+          appointment_type: 'site_visit',
         }),
       });
       const data = await response.json();
       if (response.ok && data.success) {
-        toastSuccess(`Test alert dispatched to ${data.recipient || teamNotificationPhone}! Check WhatsApp.`);
+        toastSuccess(`Test alert dispatched to ${rec.name} (${rec.phone})! Check WhatsApp.`);
       } else {
         toastError(data.error || 'Failed to dispatch test alert. Ensure 24-hr message window is open.');
       }
@@ -226,7 +291,7 @@ export const AutomationHub: React.FC<AutomationHubProps> = ({
       console.error('Test team alert error:', err);
       toastError('Connection error sending test alert.');
     } finally {
-      setIsTestingTeamAlert(false);
+      setTestingRecipientId(null);
     }
   };
 
@@ -752,9 +817,10 @@ export const AutomationHub: React.FC<AutomationHubProps> = ({
           </div>
         </div>
 
-        {/* Card 3: Team Member WhatsApp Call Alerts */}
-        <div className="glass-panel border border-border bg-card/70 rounded-2xl p-6 shadow-sm space-y-5 lg:col-span-2">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-2 border-b border-border/50">
+        {/* Card 3: Multi-Team Member WhatsApp Appointment Alerts */}
+        <div className="glass-panel border border-border bg-card/70 rounded-2xl p-6 shadow-sm space-y-6 lg:col-span-2">
+          {/* Header */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-border/50">
             <div className="flex items-center space-x-3">
               <div className="w-10 h-10 rounded-xl bg-purple-500/10 border border-purple-500/20 text-purple-500 flex items-center justify-center shadow-xs">
                 <Bell className="w-5 h-5" />
@@ -762,109 +828,239 @@ export const AutomationHub: React.FC<AutomationHubProps> = ({
               <div>
                 <div className="flex items-center space-x-2">
                   <h2 className="text-base font-display font-semibold text-foreground">
-                    Team Member Call Alerts (WhatsApp Instant Notification)
+                    Team Member Appointment Alerts (WhatsApp Instant Notification)
                   </h2>
                   <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-purple-500/10 text-purple-400 border border-purple-500/20">
                     Live Dispatch
                   </span>
                 </div>
                 <p className="text-xs text-muted-foreground font-sans">
-                  Whenever an AI agent or inbound API sets or updates a lead's preferred call time, automatically send lead details, CRM variables, and an AI chat summary to this WhatsApp number.
+                  Whenever an AI agent or automation schedules or updates a preferred call time or site visit, automatically dispatch lead details, CRM variables, and AI WhatsApp chat summaries to all active team numbers.
                 </p>
               </div>
             </div>
 
-            <div className="flex items-center space-x-3 self-end sm:self-center">
-              <span className="text-xs font-semibold text-muted-foreground">
-                {isTeamNotificationEnabled ? 'Alerts Active' : 'Alerts Paused'}
-              </span>
-              <label className="relative inline-flex items-center cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={isTeamNotificationEnabled}
-                  onChange={(e) => setIsTeamNotificationEnabled(e.target.checked)}
-                  className="sr-only peer"
-                />
-                <div className="w-10 h-5 bg-muted peer-focus:outline-hidden rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-border after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-purple-600"></div>
-              </label>
+            <div className="flex items-center space-x-4 self-start sm:self-center">
+              <div className="flex items-center space-x-2.5">
+                <span className="text-xs font-semibold text-muted-foreground">
+                  {isTeamNotificationEnabled ? 'Alerts Active' : 'Alerts Paused'}
+                </span>
+                <label className="relative inline-flex items-center cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={isTeamNotificationEnabled}
+                    onChange={(e) => setIsTeamNotificationEnabled(e.target.checked)}
+                    className="sr-only peer"
+                  />
+                  <div className="w-10 h-5 bg-muted peer-focus:outline-hidden rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-border after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-purple-600"></div>
+                </label>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleSaveTeamAlert}
+                disabled={isSavingTeamAlert}
+                className="px-4 py-2 rounded-lg bg-purple-600 hover:bg-purple-500 disabled:opacity-50 text-white text-xs font-bold shadow-sm transition-colors cursor-pointer flex items-center space-x-1.5"
+              >
+                <Check className={cn("w-3.5 h-3.5", isSavingTeamAlert && "animate-spin")} />
+                <span>{isSavingTeamAlert ? 'Saving...' : 'Save All Team Members'}</span>
+              </button>
             </div>
           </div>
 
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 pt-1">
-            {/* Left: Input & Buttons */}
-            <div className="space-y-4">
-              <div>
-                <label className="text-xs font-semibold text-foreground block mb-1.5 flex items-center justify-between">
-                  <span>Team Member WhatsApp Phone Number</span>
-                  <span className="text-[11px] text-muted-foreground font-normal">e.g., 919876543210</span>
-                </label>
-                <div className="relative">
-                  <div className="absolute left-3.5 top-1/2 -translate-y-1/2 text-muted-foreground">
-                    <PhoneCall className="w-4 h-4 text-purple-400" />
-                  </div>
-                  <input
-                    type="tel"
-                    placeholder="919876543210 (Include country code)"
-                    value={teamNotificationPhone}
-                    onChange={(e) => setTeamNotificationPhone(e.target.value)}
-                    className="w-full pl-10 pr-3.5 py-2.5 bg-muted/40 border border-border rounded-xl text-xs font-mono text-foreground placeholder:text-muted-foreground focus:outline-hidden focus:ring-1 focus:ring-purple-500/40 focus:border-purple-500/50"
-                  />
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 pt-1">
+            {/* Left 7 cols: Team Members List & Add Form */}
+            <div className="lg:col-span-7 space-y-5">
+              {/* Add New Team Member Form */}
+              <div className="p-4 rounded-xl border border-purple-500/20 bg-purple-500/5 space-y-3">
+                <div className="flex items-center space-x-2 text-xs font-semibold text-foreground">
+                  <UserPlus className="w-4 h-4 text-purple-400" />
+                  <span>Add New Team Member</span>
                 </div>
-                <p className="text-[11px] text-muted-foreground mt-1.5 leading-normal">
-                  You can change this number anytime. When changed, future scheduled call appointments will immediately be delivered to this updated number.
-                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="text-[11px] font-medium text-muted-foreground block mb-1">
+                      Member Name
+                    </label>
+                    <div className="relative">
+                      <div className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground">
+                        <User className="w-3.5 h-3.5 text-purple-400" />
+                      </div>
+                      <input
+                        type="text"
+                        placeholder="e.g. Rahul Sharma"
+                        value={newMemberName}
+                        onChange={(e) => setNewMemberName(e.target.value)}
+                        className="w-full pl-9 pr-3 py-2 bg-background border border-border rounded-lg text-xs text-foreground placeholder:text-muted-foreground focus:outline-hidden focus:ring-1 focus:ring-purple-500/40"
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-medium text-muted-foreground block mb-1">
+                      WhatsApp Phone
+                    </label>
+                    <div className="relative">
+                      <div className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground">
+                        <Phone className="w-3.5 h-3.5 text-purple-400" />
+                      </div>
+                      <input
+                        type="tel"
+                        placeholder="e.g. 919876543210"
+                        value={newMemberPhone}
+                        onChange={(e) => setNewMemberPhone(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            handleAddRecipient();
+                          }
+                        }}
+                        className="w-full pl-9 pr-3 py-2 bg-background border border-border rounded-lg text-xs font-mono text-foreground placeholder:text-muted-foreground focus:outline-hidden focus:ring-1 focus:ring-purple-500/40"
+                      />
+                    </div>
+                  </div>
+                </div>
+                <div className="flex justify-end pt-1">
+                  <button
+                    type="button"
+                    onClick={handleAddRecipient}
+                    className="px-3.5 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-500 text-white text-xs font-semibold shadow-xs transition-colors flex items-center space-x-1.5 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Add Member</span>
+                  </button>
+                </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-3 pt-1">
-                <button
-                  type="button"
-                  onClick={handleTestTeamAlert}
-                  disabled={isTestingTeamAlert}
-                  className="px-3.5 py-2 rounded-lg border border-border bg-card hover:bg-muted text-xs font-semibold text-foreground transition-colors flex items-center space-x-2 cursor-pointer"
-                >
-                  <RefreshCw className={cn("w-3.5 h-3.5", isTestingTeamAlert && "animate-spin text-purple-400")} />
-                  <span>{isTestingTeamAlert ? 'Sending Test...' : 'Send Test Alert to WhatsApp'}</span>
-                </button>
+              {/* Recipients List */}
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-semibold text-foreground flex items-center space-x-1.5">
+                    <Users className="w-3.5 h-3.5 text-purple-400" />
+                    <span>Configured Team Members ({recipients.length})</span>
+                  </span>
+                  <span className="text-[11px] text-muted-foreground">
+                    {recipients.filter(r => r.is_enabled).length} Active for alerts
+                  </span>
+                </div>
 
-                <button
-                  type="button"
-                  onClick={handleSaveTeamAlert}
-                  disabled={isSavingTeamAlert}
-                  className="px-4 py-2 rounded-lg bg-purple-600 hover:bg-purple-500 text-white text-xs font-bold shadow-sm transition-colors cursor-pointer flex items-center space-x-1.5"
-                >
-                  <Check className="w-3.5 h-3.5" />
-                  <span>{isSavingTeamAlert ? 'Saving...' : 'Save Notification Number'}</span>
-                </button>
+                {recipients.length === 0 ? (
+                  <div className="p-8 text-center border border-dashed border-border rounded-xl bg-muted/20">
+                    <Users className="w-8 h-8 text-muted-foreground/40 mx-auto mb-2" />
+                    <p className="text-xs font-medium text-muted-foreground">No team members added yet.</p>
+                    <p className="text-[11px] text-muted-foreground/70 mt-0.5">Use the form above to add sales agents or coordinators.</p>
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {recipients.map((rec) => (
+                      <div
+                        key={rec.id}
+                        className={cn(
+                          "flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3 rounded-xl border transition-all",
+                          rec.is_enabled
+                            ? "bg-muted/30 border-border"
+                            : "bg-muted/10 border-border/50 opacity-60"
+                        )}
+                      >
+                        <div className="flex items-center space-x-3 min-w-0">
+                          <div className={cn(
+                            "w-8 h-8 rounded-lg flex items-center justify-center font-bold text-xs shrink-0",
+                            rec.is_enabled ? "bg-purple-500/10 text-purple-400 border border-purple-500/20" : "bg-muted text-muted-foreground"
+                          )}>
+                            {rec.name.charAt(0).toUpperCase()}
+                          </div>
+                          <div className="min-w-0">
+                            <div className="flex items-center space-x-2">
+                              <span className="text-xs font-semibold text-foreground truncate">{rec.name}</span>
+                              <span className={cn(
+                                "text-[10px] px-1.5 py-0.2 rounded font-medium shrink-0",
+                                rec.is_enabled
+                                  ? "bg-emerald-500/10 text-emerald-400 border border-emerald-500/20"
+                                  : "bg-muted text-muted-foreground border border-border"
+                              )}>
+                                {rec.is_enabled ? 'Active' : 'Paused'}
+                              </span>
+                            </div>
+                            <span className="text-[11px] font-mono text-muted-foreground block truncate">
+                              +{rec.phone}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center space-x-2 self-end sm:self-center shrink-0">
+                          {/* Toggle ON/OFF */}
+                          <button
+                            type="button"
+                            onClick={() => handleToggleRecipient(rec.id)}
+                            title={rec.is_enabled ? "Pause notifications for this number" : "Enable notifications for this number"}
+                            className={cn(
+                              "px-2.5 py-1 rounded-md text-[11px] font-semibold border transition-colors cursor-pointer",
+                              rec.is_enabled
+                                ? "bg-emerald-500/10 border-emerald-500/20 text-emerald-400 hover:bg-emerald-500/20"
+                                : "bg-muted border-border text-muted-foreground hover:bg-muted/80"
+                            )}
+                          >
+                            {rec.is_enabled ? 'Turn Off' : 'Turn On'}
+                          </button>
+
+                          {/* Test alert button */}
+                          <button
+                            type="button"
+                            onClick={() => handleTestRecipient(rec)}
+                            disabled={testingRecipientId === rec.id}
+                            title="Dispatch a test WhatsApp alert to this number"
+                            className="p-1.5 rounded-md border border-border bg-card hover:bg-muted text-muted-foreground hover:text-foreground text-xs transition-colors cursor-pointer"
+                          >
+                            <Send className={cn("w-3.5 h-3.5", testingRecipientId === rec.id && "animate-spin text-purple-400")} />
+                          </button>
+
+                          {/* Delete member button */}
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteRecipient(rec.id)}
+                            title="Remove team member"
+                            className="p-1.5 rounded-md border border-rose-500/20 bg-rose-500/5 hover:bg-rose-500/20 text-rose-400 text-xs transition-colors cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
 
-            {/* Right: What gets sent & 24h Window Notice */}
-            <div className="bg-muted/30 border border-border/80 rounded-xl p-4 space-y-3 text-xs">
+            {/* Right 5 cols: What gets sent & 24h Window Notice */}
+            <div className="lg:col-span-5 bg-muted/30 border border-border/80 rounded-xl p-4 space-y-3.5 text-xs">
               <div className="flex items-center space-x-2 text-foreground font-semibold">
                 <Sparkles className="w-4 h-4 text-purple-400" />
                 <span>What Is Delivered In Each WhatsApp Alert:</span>
               </div>
-              <ul className="space-y-1.5 text-muted-foreground text-[11.5px] leading-relaxed">
-                <li className="flex items-start space-x-1.5">
+              <ul className="space-y-2 text-muted-foreground text-[11.5px] leading-relaxed">
+                <li className="flex items-start space-x-2">
                   <span className="text-purple-400 font-bold shrink-0">•</span>
-                  <span><strong>Customer Profile:</strong> Lead Name, Phone Number, and Current Pipeline Stage.</span>
+                  <span><strong>Instant Event Header:</strong> Clear badge distinguishing 🚨 <em>Call Scheduled</em> from 🏡 <em>Site Visit Scheduled</em>.</span>
                 </li>
-                <li className="flex items-start space-x-1.5">
+                <li className="flex items-start space-x-2">
                   <span className="text-purple-400 font-bold shrink-0">•</span>
-                  <span><strong>Call Time:</strong> Exact scheduled call time formatted in Indian Standard Time (IST).</span>
+                  <span><strong>Customer Profile:</strong> Lead Name, WhatsApp Phone Number, and Current CRM Pipeline Stage.</span>
                 </li>
-                <li className="flex items-start space-x-1.5">
+                <li className="flex items-start space-x-2">
                   <span className="text-purple-400 font-bold shrink-0">•</span>
-                  <span><strong>All CRM Variables:</strong> Budget, BHK Configuration, Location, Timeline, and Custom Fields.</span>
+                  <span><strong>Appointment Time:</strong> Exact scheduled date & time formatted in Indian Standard Time (IST).</span>
                 </li>
-                <li className="flex items-start space-x-1.5">
+                <li className="flex items-start space-x-2">
+                  <span className="text-purple-400 font-bold shrink-0">•</span>
+                  <span><strong>All CRM Variables:</strong> Budget, BHK Configuration, Location, Timeline, and Custom Lead Fields.</span>
+                </li>
+                <li className="flex items-start space-x-2">
                   <span className="text-purple-400 font-bold shrink-0">•</span>
                   <span><strong>AI WhatsApp Chat Summary:</strong> 2-3 sentence executive summary generated by OpenAI GPT-4o-mini (pure text, zero audio bloat).</span>
                 </li>
               </ul>
-              <div className="pt-2.5 border-t border-border/60 flex items-start space-x-2 text-[11px] text-amber-500/90 dark:text-amber-400/90">
+              <div className="pt-3 border-t border-border/60 flex items-start space-x-2 text-[11px] text-amber-500/90 dark:text-amber-400/90">
                 <ShieldCheck className="w-4 h-4 shrink-0 text-amber-400 mt-0.5" />
-                <span><strong>24-Hour Message Window Reminder:</strong> Have this team member send a WhatsApp message to your official WhatsApp number once every 24 hours to keep the messaging window open for direct alerts.</span>
+                <span><strong>24-Hour Message Window:</strong> Each team member should send any message (e.g. &ldquo;hi&rdquo;) to your official business WhatsApp number once every 24 hours to keep the session open for alerts.</span>
               </div>
             </div>
           </div>

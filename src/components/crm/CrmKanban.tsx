@@ -15,7 +15,7 @@ import {
   Sparkles,
   Download,
 } from 'lucide-react';
-import { supabase } from '@/lib/supabase';
+import { supabase, getAutomationApiUrl } from '@/lib/supabase';
 import { cn, formatPhoneNumber } from '@/lib/utils';
 import { getStageColorStyles } from '@/lib/stages';
 import { LeadProfileModal } from '@/components/crm/LeadProfileModal';
@@ -41,6 +41,8 @@ export const CrmKanban: React.FC<CrmKanbanProps> = ({
   const [stages, setStages] = useState<CrmStage[]>([]);
   const [leads, setLeads] = useState<CrmLead[]>([]);
   const [selectedLead, setSelectedLead] = useState<CrmLead | null>(null);
+  const [leadToDelete, setLeadToDelete] = useState<CrmLead | null>(null);
+  const [isDeletingLead, setIsDeletingLead] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [isLoading, setIsLoading] = useState(true);
   const [activeStageFilter, setActiveStageFilter] = useState<string | null>(null);
@@ -545,6 +547,46 @@ export const CrmKanban: React.FC<CrmKanbanProps> = ({
     }
   };
 
+  // Permanently delete a junk lead and all its associated data
+  const handleConfirmDeleteLead = async () => {
+    if (!leadToDelete) return;
+    setIsDeletingLead(true);
+    try {
+      const contactId = leadToDelete.contact_id || leadToDelete.contact?.id;
+      const phone = leadToDelete.contact?.phone_number;
+
+      const apiUrl = getAutomationApiUrl();
+      const res = await fetch(apiUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'delete_lead',
+          lead_id: leadToDelete.id,
+          contact_id: contactId,
+          phone_number: phone,
+        }),
+      });
+
+      const data = await res.json();
+      if (!res.ok && !data.success) {
+        throw new Error(data.error || 'Failed to delete lead from database');
+      }
+
+      toastSuccess('Junk lead and all related call & chat records permanently deleted.');
+      if (selectedLead?.id === leadToDelete.id) {
+        setSelectedLead(null);
+      }
+      setLeads(prev => prev.filter(l => l.id !== leadToDelete.id));
+      setLeadToDelete(null);
+      fetchData();
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Error deleting lead';
+      toastError(`Deletion failed: ${msg}`);
+    } finally {
+      setIsDeletingLead(false);
+    }
+  };
+
   // Open lead profile card & clear unread messages to stop glowing
   const handleCardClick = (lead: CrmLead) => {
     if (dragStateRef.current.hasMoved || justDraggedCardRef.current) return;
@@ -986,8 +1028,16 @@ export const CrmKanban: React.FC<CrmKanbanProps> = ({
                               <span>{lead.notes?.length || 0} notes</span>
                             </div>
 
-                            {/* Move stage buttons */}
+                            {/* Card action buttons: Delete junk lead & Move stage */}
                             <div className="flex items-center space-x-1" onClick={(e) => e.stopPropagation()}>
+                              <button
+                                type="button"
+                                onClick={() => setLeadToDelete(lead)}
+                                className="p-1 rounded-lg hover:bg-destructive/15 text-muted-foreground/50 hover:text-destructive transition-colors cursor-pointer"
+                                title="Delete Junk Lead"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
                               {stageIndex > 0 && (
                                 <button
                                   onClick={() => handleMoveStage(lead.id, stages[stageIndex - 1].id)}
@@ -1179,6 +1229,19 @@ export const CrmKanban: React.FC<CrmKanbanProps> = ({
         isConfirming={isDeletingVar}
         onConfirm={handleConfirmDeleteUniversalVariable}
         onCancel={() => setVarToDelete(null)}
+      />
+
+      {/* Junk Lead Delete Confirmation Modal */}
+      <ConfirmationModal
+        isOpen={Boolean(leadToDelete)}
+        title="Delete Junk Lead"
+        message={`Are you sure you want to permanently delete "${leadToDelete?.contact?.name || leadToDelete?.title}"?\n\nThis will permanently purge this junk lead and clear all associated data from the database, including WhatsApp chats, AI voice call logs, notes, and tasks. This action cannot be undone.`}
+        confirmText="Permanently Delete Lead"
+        cancelText="Cancel"
+        variant="danger"
+        isConfirming={isDeletingLead}
+        onConfirm={handleConfirmDeleteLead}
+        onCancel={() => setLeadToDelete(null)}
       />
 
       {/* REARRANGE STAGES MODAL */}

@@ -22,7 +22,8 @@ import {
   Zap,
   Power,
   Ban,
-  RefreshCw
+  RefreshCw,
+  Trash2,
 } from 'lucide-react';
 import { supabase, getAutomationApiUrl } from '@/lib/supabase';
 import { cn, formatPhoneNumber } from '@/lib/utils';
@@ -31,6 +32,7 @@ import { CustomSelect } from '@/components/ui/CustomSelect';
 import { DateTimePicker } from '@/components/ui/DateTimePicker';
 import { CallDispatchModal } from '@/components/voice/CallDispatchModal';
 import { MediaPickerModal } from '@/components/media/MediaPickerModal';
+import { ConfirmationModal } from '@/components/ui/ConfirmationModal';
 import { useToast } from '@/context/ToastContext';
 import { getStoredUniversalKeys, DEFAULT_UNIVERSAL_VARIABLES } from '@/constants/leadVariables';
 import { 
@@ -91,6 +93,47 @@ export const LeadProfileModal: React.FC<LeadProfileModalProps> = ({
   // ElevenLabs call state
   const [isTriggeringCall, setIsTriggeringCall] = useState(false);
   const [isTriggeringFollowup, setIsTriggeringFollowup] = useState(false);
+
+  // Junk Lead Deletion state
+  const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false);
+  const [isDeletingLead, setIsDeletingLead] = useState(false);
+
+  const handleDeleteLeadPermanently = async () => {
+    setIsDeletingLead(true);
+    try {
+      const contactId = currentLead.contact_id || currentLead.contact?.id;
+      const phone = currentLead.contact?.phone_number;
+
+      const apiUrl = getAutomationApiUrl();
+      const res = await fetch(apiUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          action: 'delete_lead',
+          lead_id: currentLead.id,
+          contact_id: contactId,
+          phone_number: phone,
+        }),
+      });
+
+      const data = await res.json();
+      if (!res.ok && !data.success) {
+        throw new Error(data.error || 'Failed to delete lead from database');
+      }
+
+      toastSuccess('Junk lead and all related call & chat records permanently deleted.');
+      setIsDeleteDialogOpen(false);
+      onUpdate?.();
+      onClose();
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Error deleting lead';
+      toastError(`Deletion failed: ${msg}`);
+    } finally {
+      setIsDeletingLead(false);
+    }
+  };
   const [isToggling24hFollowup, setIsToggling24hFollowup] = useState(false);
   const [selectedCallTranscriptLog, setSelectedCallTranscriptLog] = useState<CallLog | null>(null);
 
@@ -1202,6 +1245,17 @@ export const LeadProfileModal: React.FC<LeadProfileModalProps> = ({
               </div>
             </div>
 
+            {/* Delete Junk Lead Button */}
+            <button
+              type="button"
+              onClick={() => setIsDeleteDialogOpen(true)}
+              disabled={isDeletingLead}
+              className="p-2 text-rose-500/70 hover:text-rose-500 hover:bg-rose-500/10 rounded-xl transition-colors cursor-pointer border border-transparent hover:border-rose-500/25"
+              title="Delete Junk Lead (permanently erase lead, chats, calls & tasks)"
+            >
+              <Trash2 className="w-5 h-5" />
+            </button>
+
             <button
               onClick={onClose}
               className="p-2 text-muted-foreground hover:text-foreground rounded-xl hover:bg-muted transition-colors cursor-pointer"
@@ -2189,6 +2243,19 @@ export const LeadProfileModal: React.FC<LeadProfileModalProps> = ({
         isOpen={isLeadMediaPickerOpen}
         onClose={() => setIsLeadMediaPickerOpen(false)}
         onSelect={handleSelectLeadMediaFromLibrary}
+      />
+
+      {/* Confirmation Modal to Delete Junk Lead */}
+      <ConfirmationModal
+        isOpen={isDeleteDialogOpen}
+        title="Delete Junk Lead"
+        message={`Are you sure you want to permanently delete "${currentLead.contact?.name || currentLead.title}"?\n\nThis will completely erase all associated data from the database, including WhatsApp chats, AI voice call logs, notes, and tasks. This action cannot be undone.`}
+        confirmText="Permanently Delete Lead"
+        cancelText="Cancel"
+        variant="danger"
+        isConfirming={isDeletingLead}
+        onConfirm={handleDeleteLeadPermanently}
+        onCancel={() => setIsDeleteDialogOpen(false)}
       />
 
     </div>
