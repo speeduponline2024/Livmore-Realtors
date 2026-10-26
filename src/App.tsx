@@ -11,6 +11,9 @@ import { AutomationHub } from '@/components/automation/AutomationHub';
 import { MetaSettingsModal } from '@/components/settings/MetaSettingsModal';
 import { TemplatesManagerView } from '@/components/templates/TemplatesManagerView';
 import { TemplateModal } from '@/components/chat/TemplateModal';
+import { SalesTeamView } from '@/components/team/SalesTeamView';
+import { AnalyticsView } from '@/components/analytics/AnalyticsView';
+import { CrmAgentPanel } from '@/components/ai/CrmAgentPanel';
 import { LoginPage } from '@/components/auth/LoginPage';
 import { ToastProvider } from '@/context/ToastContext';
 import { ThemeProvider } from '@/lib/theme';
@@ -22,7 +25,7 @@ import type { MetaSettings, AutomationSettings, Contact } from '@/types/database
 export function App() {
   const [activeTab, setActiveTab] = useState<AppTab>(() => {
     const saved = localStorage.getItem('livmore_active_tab');
-    const validTabs: AppTab[] = ['dashboard', 'crm', 'chat', 'templates', 'followups', 'voice', 'media', 'automation', 'settings'];
+    const validTabs: AppTab[] = ['dashboard', 'crm', 'chat', 'analytics', 'team', 'templates', 'followups', 'voice', 'media', 'automation', 'settings'];
     if (saved && validTabs.includes(saved as AppTab)) {
       return saved as AppTab;
     }
@@ -45,6 +48,8 @@ export function App() {
   const [pendingTasksCount, setPendingTasksCount] = useState(0);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
+  const [isMobileNavOpen, setIsMobileNavOpen] = useState(false);
+  const [isCrmAgentOpen, setIsCrmAgentOpen] = useState(false);
 
   // Jump from chat or voice to CRM
   const [crmContactId, setCrmContactId] = useState<string | null>(null);
@@ -231,6 +236,8 @@ export function App() {
             setIsCollapsed={setIsSidebarCollapsed}
             currentUser={currentUser}
             onLogout={handleLogout}
+            isMobileOpen={isMobileNavOpen}
+            onCloseMobile={() => setIsMobileNavOpen(false)}
           />
 
           {/* Main Full-Width Content Container */}
@@ -240,6 +247,8 @@ export function App() {
               currentUser={currentUser}
               unreadCount={unreadCount}
               onLogout={handleLogout}
+              onToggleMobileMenu={() => setIsMobileNavOpen(!isMobileNavOpen)}
+              onOpenCrmAgent={() => setIsCrmAgentOpen(true)}
             />
 
             <div className={cn("flex-1 min-h-0 w-full flex flex-col min-w-0", activeTab === 'dashboard' ? "flex" : "hidden")}>
@@ -283,7 +292,25 @@ export function App() {
                 highlightContactId={crmContactId}
                 highlightLeadId={crmLeadId}
                 onOpenTemplateModal={handleOpenTemplateModal}
+                currentUser={currentUser}
               />
+            </div>
+
+            <div className={cn("flex-1 min-h-0 w-full flex flex-col min-w-0", activeTab === 'analytics' ? "flex" : "hidden")}>
+              <AnalyticsView
+                onOpenChat={(contactId) => {
+                  setChatContactId(contactId);
+                  setActiveTab('chat');
+                }}
+                onOpenLead={(leadId) => {
+                  handleOpenCrmLeadById(leadId);
+                }}
+                currentUser={currentUser}
+              />
+            </div>
+
+            <div className={cn("flex-1 min-h-0 w-full flex flex-col min-w-0 p-4 sm:p-6 md:p-8", activeTab === 'team' ? "flex" : "hidden")}>
+              <SalesTeamView currentUser={currentUser} />
             </div>
 
             <div className={cn("flex-1 min-h-0 w-full flex flex-col min-w-0", activeTab === 'followups' ? "flex" : "hidden")}>
@@ -332,6 +359,18 @@ export function App() {
               }}
             />
           )}
+
+          {/* AI CRM Agent Panel (Redesigned per brief & image1.png) */}
+          <CrmAgentPanel
+            isOpen={isCrmAgentOpen}
+            onClose={() => setIsCrmAgentOpen(false)}
+            currentUser={currentUser}
+            onOpenLead={handleOpenCrmLeadById}
+            onOpenChat={(contactId) => {
+              setChatContactId(contactId);
+              setActiveTab('chat');
+            }}
+          />
         </div>
       </ToastProvider>
     </ThemeProvider>

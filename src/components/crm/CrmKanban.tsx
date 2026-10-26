@@ -14,6 +14,11 @@ import {
   Calendar,
   Sparkles,
   Download,
+  Upload,
+  Archive,
+  ArchiveRestore,
+  ArrowRightLeft,
+  RefreshCw,
 } from 'lucide-react';
 import { supabase, getAutomationApiUrl, callAutomationApi } from '@/lib/supabase';
 import { cn, formatPhoneNumber } from '@/lib/utils';
@@ -21,7 +26,9 @@ import { getStageColorStyles } from '@/lib/stages';
 import { LeadProfileModal } from '@/components/crm/LeadProfileModal';
 import { ConfirmationModal } from '@/components/ui/ConfirmationModal';
 import { ExportLeadsModal } from '@/components/crm/ExportLeadsModal';
+import { LeadUploadModal } from '@/components/crm/LeadUploadModal';
 import { useToast } from '@/context/ToastContext';
+import { canDeleteRecords, canEditRecords, type AuthUser } from '@/lib/auth';
 import type { CrmLead, CrmStage, Contact } from '@/types/database';
 import { getStoredUniversalKeys, DEFAULT_UNIVERSAL_VARIABLES } from '@/constants/leadVariables';
 
@@ -30,6 +37,7 @@ interface CrmKanbanProps {
   highlightContactId?: string | null;
   highlightLeadId?: string | null;
   onOpenTemplateModal?: (contact: Contact) => void;
+  currentUser?: AuthUser | null;
 }
 
 export const CrmKanban: React.FC<CrmKanbanProps> = ({
@@ -37,6 +45,7 @@ export const CrmKanban: React.FC<CrmKanbanProps> = ({
   highlightContactId,
   highlightLeadId,
   onOpenTemplateModal,
+  currentUser,
 }) => {
   const [stages, setStages] = useState<CrmStage[]>([]);
   const [leads, setLeads] = useState<CrmLead[]>([]);
@@ -58,6 +67,11 @@ export const CrmKanban: React.FC<CrmKanbanProps> = ({
   const [dragOverStageIndex, setDragOverStageIndex] = useState<number | null>(null);
   const [isReorderStagesModalOpen, setIsReorderStagesModalOpen] = useState(false);
   const [isExportModalOpen, setIsExportModalOpen] = useState(false);
+  const [isUploadModalOpen, setIsUploadModalOpen] = useState(false);
+  const [showArchived, setShowArchived] = useState(false);
+  const [leadToArchive, setLeadToArchive] = useState<CrmLead | null>(null);
+  const [activeMoveStageMenuLeadId, setActiveMoveStageMenuLeadId] = useState<string | null>(null);
+  const [dragOverLeadId, setDragOverLeadId] = useState<string | null>(null);
   const [draggedModalStageIndex, setDraggedModalStageIndex] = useState<number | null>(null);
   const [dragOverModalStageIndex, setDragOverModalStageIndex] = useState<number | null>(null);
 
@@ -157,15 +171,23 @@ export const CrmKanban: React.FC<CrmKanbanProps> = ({
     }
   };
 
+  const archivedCount = useMemo(() => {
+    return leads.filter(l => Boolean(l.is_archived)).length;
+  }, [leads]);
+
+  const activeLeads = useMemo(() => {
+    return leads.filter(l => showArchived ? Boolean(l.is_archived) : !l.is_archived);
+  }, [leads, showArchived]);
+
   const stageCounts = useMemo(() => {
     const counts: Record<string, number> = {};
-    leads.forEach((l) => {
+    activeLeads.forEach((l) => {
       if (l.stage_id) {
         counts[l.stage_id] = (counts[l.stage_id] || 0) + 1;
       }
     });
     return counts;
-  }, [leads]);
+  }, [activeLeads]);
 
   // Unread messages map: contactId -> unreadCount
   const [unreadMap, setUnreadMap] = useState<Record<string, number>>({});
@@ -246,7 +268,7 @@ export const CrmKanban: React.FC<CrmKanbanProps> = ({
           notes:crm_notes(*),
           tasks:crm_tasks(*),
           call_logs:call_logs(*)
-        `).order('updated_at', { ascending: false }),
+        `).order('position', { ascending: true }).order('updated_at', { ascending: false }),
         supabase.from('conversations').select('contact_id, unread_count').gt('unread_count', 0),
       ]);
 
@@ -544,6 +566,164 @@ export const CrmKanban: React.FC<CrmKanbanProps> = ({
       setDraggedStage(null);
       setDraggedStageIndex(null);
       setDragOverStageIndex(null);
+      setDragOverLeadId(null);
+    }
+  };
+
+  const handleLeadCardDragOver = (e: React.DragEvent, targetLead: CrmLead) => {
+    e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = 'move';
+    if (draggedLead && draggedLead.id !== targetLead.id) {
+      setDragOverLeadId(targetLead.id);
+    }
+  };
+
+  const handleLeadCardDragLeave = (e: React.DragEvent, targetLead: CrmLead) => {
+    const relatedTarget = e.relatedTarget as HTMLElement;
+    const cardElem = e.currentTarget as HTMLElement;
+    if (!cardElem.contains(relatedTarget)) {
+      if (dragOverLeadId === targetLead.id) {
+        setDragOverLeadId(null);
+      }
+    }
+  };
+
+  const handleLeadCardDrop = async (e: React.DragEvent, targetLead: CrmLead, targetStageId: string) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setDragOverLeadId(null);
+
+    const rawData = e.dataTransfer.getData('application/json');
+    let sourceLeadId = draggedLead?.id;
+    let sourceStageId = draggedLead?.stage_id;
+    if (rawData) {
+      try {
+        const parsed = JSON.parse(rawData);
+        if (parsed.type === 'lead') {
+          sourceLeadId = parsed.leadId;
+          sourceStageId = parsed.fromStageId;
+        }
+      } catch (err) {
+        // ignore
+      }
+    }
+
+    if (!sourceLeadId || sourceLeadId === targetLead.id) {
+      return;
+    }
+
+    const previousLeads = [...leads];
+
+    if (sourceStageId === targetStageId) {
+      // Reorder WITHIN stage
+      const stageLeadList = leads
+        .filter(l => l.stage_id === targetStageId && (showArchived ? l.is_archived : !l.is_archived))
+        .sort((a, b) => (a.position ?? 0) - (b.position ?? 0));
+
+      const fromIndex = stageLeadList.findIndex(l => l.id === sourceLeadId);
+      const toIndex = stageLeadList.findIndex(l => l.id === targetLead.id);
+
+      if (fromIndex === -1 || toIndex === -1 || fromIndex === toIndex) return;
+
+      const reordered = [...stageLeadList];
+      const [movedLead] = reordered.splice(fromIndex, 1);
+      reordered.splice(toIndex, 0, movedLead);
+
+      const updatedWithPos = reordered.map((l, idx) => ({ ...l, position: idx }));
+
+      setLeads(prev => {
+        const others = prev.filter(l => l.stage_id !== targetStageId || (showArchived ? !l.is_archived : l.is_archived));
+        return [...others, ...updatedWithPos];
+      });
+
+      try {
+        const updates = updatedWithPos.map(l =>
+          supabase
+            .from('crm_leads')
+            .update({ position: l.position, updated_at: new Date().toISOString() })
+            .eq('id', l.id)
+        );
+        await Promise.all(updates);
+        toastSuccess('Lead card position updated');
+      } catch (err) {
+        console.error('Failed to update lead order:', err);
+        toastError('Failed to save card position. Restoring original order.');
+        setLeads(previousLeads);
+      }
+    } else {
+      // Move CROSS-STAGE to this specific position
+      const targetStageLeads = leads
+        .filter(l => l.stage_id === targetStageId && !l.is_archived)
+        .sort((a, b) => (a.position ?? 0) - (b.position ?? 0));
+
+      const targetIndex = targetStageLeads.findIndex(l => l.id === targetLead.id);
+      const sourceLead = leads.find(l => l.id === sourceLeadId);
+      if (!sourceLead) return;
+
+      const updatedLead = { ...sourceLead, stage_id: targetStageId };
+      const reordered = [...targetStageLeads];
+      const insertAt = targetIndex >= 0 ? targetIndex : reordered.length;
+      reordered.splice(insertAt, 0, updatedLead);
+
+      const updatedWithPos = reordered.map((l, idx) => ({ ...l, position: idx }));
+
+      setLeads(prev => {
+        const filtered = prev.filter(l => l.id !== sourceLeadId && l.stage_id !== targetStageId);
+        return [...filtered, ...updatedWithPos];
+      });
+
+      try {
+        await supabase
+          .from('crm_leads')
+          .update({
+            stage_id: targetStageId,
+            position: insertAt,
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', sourceLeadId);
+
+        const targetStage = stages.find(s => s.id === targetStageId);
+        toastSuccess(`Moved to ${targetStage?.name || 'stage'}`);
+      } catch (err) {
+        console.error('Failed to move lead across stages:', err);
+        toastError('Failed to move lead. Restoring previous position.');
+        setLeads(previousLeads);
+      }
+    }
+  };
+
+  const handleArchiveLead = async (lead: CrmLead) => {
+    const previousLeads = [...leads];
+    setLeads(prev => prev.map(l => l.id === lead.id ? { ...l, is_archived: true } : l));
+    try {
+      await supabase
+        .from('crm_leads')
+        .update({ is_archived: true, updated_at: new Date().toISOString() })
+        .eq('id', lead.id);
+      toastSuccess(`Lead "${lead.contact?.name || lead.title}" archived. You can view or restore it from Archived Leads.`);
+      if (selectedLead?.id === lead.id) setSelectedLead(null);
+      setLeadToArchive(null);
+    } catch (err) {
+      console.error('Failed to archive lead:', err);
+      toastError('Failed to archive lead.');
+      setLeads(previousLeads);
+    }
+  };
+
+  const handleRestoreLead = async (lead: CrmLead) => {
+    const previousLeads = [...leads];
+    setLeads(prev => prev.map(l => l.id === lead.id ? { ...l, is_archived: false } : l));
+    try {
+      await supabase
+        .from('crm_leads')
+        .update({ is_archived: false, updated_at: new Date().toISOString() })
+        .eq('id', lead.id);
+      toastSuccess(`Lead "${lead.contact?.name || lead.title}" restored to active pipeline.`);
+    } catch (err) {
+      console.error('Failed to restore lead:', err);
+      toastError('Failed to restore lead.');
+      setLeads(previousLeads);
     }
   };
 
@@ -599,7 +779,7 @@ export const CrmKanban: React.FC<CrmKanbanProps> = ({
     }
   };
 
-  const filteredLeads = leads.filter(l => {
+  const filteredLeads = activeLeads.filter(l => {
     const title = l.title || '';
     const phone = l.contact?.phone_number || '';
     const name = l.contact?.name || '';
@@ -615,20 +795,40 @@ export const CrmKanban: React.FC<CrmKanbanProps> = ({
       <div className="ambient-glow enter-fade px-6 pt-5 pb-2 shrink-0">
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div>
-            <p className="text-xs font-medium uppercase tracking-[0.2em] text-primary font-sans">LEAD PIPELINE</p>
-            <h1 className="mt-1 text-2xl md:text-3xl font-display font-semibold tracking-tight text-foreground">CRM Board</h1>
-            <p className="mt-1 text-xs text-muted-foreground font-sans">Manage and move buyers through the Livmore Realtors sales pipeline.</p>
+            <p className="text-xs font-medium uppercase tracking-[0.2em] text-primary font-sans">
+              {showArchived ? 'ARCHIVED LEADS' : 'LEAD PIPELINE'}
+            </p>
+            <h1 className="mt-1 text-2xl md:text-3xl font-display font-semibold tracking-tight text-foreground">
+              {showArchived ? 'Archived Records' : 'CRM Board'}
+            </h1>
+            <p className="mt-1 text-xs text-muted-foreground font-sans">
+              {showArchived 
+                ? 'View, restore, or permanently remove soft-deleted leads.' 
+                : 'Manage and move buyers through the Livmore Realtors sales pipeline.'}
+            </p>
           </div>
-          <div className="rounded-xl border border-border bg-card/60 px-3.5 py-1.5 text-xs text-muted-foreground tabular-nums shadow-xs font-sans">
-            {filteredLeads.length} of {leads.length} leads
+          <div className="flex items-center gap-2">
+            <div className="rounded-xl border border-border bg-card/60 px-3.5 py-1.5 text-xs text-muted-foreground tabular-nums shadow-xs font-sans">
+              {filteredLeads.length} of {activeLeads.length} {showArchived ? 'archived' : 'active'} leads
+            </div>
+            {showArchived && (
+              <button
+                type="button"
+                onClick={() => setShowArchived(false)}
+                className="flex items-center space-x-1.5 px-3 py-1.5 bg-primary text-primary-foreground hover:bg-primary/90 rounded-xl text-xs font-semibold shadow-xs cursor-pointer transition-all"
+              >
+                <ArrowUpDown className="w-3.5 h-3.5" />
+                <span>Return to Active Board</span>
+              </button>
+            )}
           </div>
         </div>
       </div>
 
       {/* Action Bar & Stage Chips */}
       <div className="px-6 py-2.5 border-b border-border bg-card/40 flex items-center justify-between gap-4 shrink-0 backdrop-blur-md">
-        <div className="flex items-center space-x-3 shrink-0">
-          <div className="relative w-64 lg:w-72">
+        <div className="flex items-center space-x-2.5 shrink-0 flex-wrap">
+          <div className="relative w-56 lg:w-64">
             <Search className="absolute left-3 top-2.5 w-3.5 h-3.5 text-muted-foreground" />
             <input
               type="text"
@@ -657,25 +857,12 @@ export const CrmKanban: React.FC<CrmKanbanProps> = ({
 
           <button
             type="button"
-            onClick={() => setIsReorderStagesModalOpen(true)}
+            onClick={() => setIsUploadModalOpen(true)}
             className="flex items-center space-x-1.5 px-3 py-2 bg-card/70 hover:bg-accent border border-border hover:border-primary/40 text-foreground rounded-xl text-xs font-medium transition-all shadow-xs cursor-pointer shrink-0"
-            title="Rearrange CRM Pipeline Stages"
+            title="Import Leads from Excel (.xlsx) or CSV"
           >
-            <ArrowUpDown className="w-3.5 h-3.5 text-primary" />
-            <span>Rearrange Stages</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setIsManageVarsOpen(true)}
-            className="flex items-center space-x-1.5 px-3 py-2 bg-card/70 hover:bg-accent border border-border hover:border-primary/40 text-foreground rounded-xl text-xs font-medium transition-all shadow-xs cursor-pointer shrink-0"
-            title="Manage CRM Universal Lead Variables"
-          >
-            <SlidersHorizontal className="w-3.5 h-3.5 text-primary" />
-            <span>Universal Variables</span>
-            <span className="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-primary/20 text-primary border border-primary/30">
-              {universalVarKeys.length}
-            </span>
+            <Upload className="w-3.5 h-3.5 text-primary" />
+            <span>Import Leads</span>
           </button>
 
           <button
@@ -685,7 +872,50 @@ export const CrmKanban: React.FC<CrmKanbanProps> = ({
             title="Export Leads with AI Chat Summary & Intelligence"
           >
             <Download className="w-3.5 h-3.5" />
-            <span>Export Leads</span>
+            <span>Export</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setIsReorderStagesModalOpen(true)}
+            className="flex items-center space-x-1.5 px-3 py-2 bg-card/70 hover:bg-accent border border-border hover:border-primary/40 text-foreground rounded-xl text-xs font-medium transition-all shadow-xs cursor-pointer shrink-0"
+            title="Rearrange CRM Pipeline Stages"
+          >
+            <ArrowUpDown className="w-3.5 h-3.5 text-primary" />
+            <span>Rearrange</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setIsManageVarsOpen(true)}
+            className="flex items-center space-x-1.5 px-3 py-2 bg-card/70 hover:bg-accent border border-border hover:border-primary/40 text-foreground rounded-xl text-xs font-medium transition-all shadow-xs cursor-pointer shrink-0"
+            title="Manage CRM Universal Lead Variables"
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5 text-primary" />
+            <span>Variables</span>
+            <span className="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-primary/20 text-primary border border-primary/30">
+              {universalVarKeys.length}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowArchived(!showArchived)}
+            className={cn(
+              "flex items-center space-x-1.5 px-3 py-2 border rounded-xl text-xs font-medium transition-all shadow-xs cursor-pointer shrink-0",
+              showArchived
+                ? "bg-amber-500/20 text-amber-500 border-amber-500/50 font-semibold"
+                : "bg-card/70 hover:bg-accent border-border hover:border-primary/40 text-foreground"
+            )}
+            title={showArchived ? "Switch to active leads" : "View soft-deleted / archived leads"}
+          >
+            <Archive className="w-3.5 h-3.5" />
+            <span>Archived</span>
+            {archivedCount > 0 && (
+              <span className="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-amber-500/20 text-amber-500 border border-amber-500/30">
+                {archivedCount}
+              </span>
+            )}
           </button>
         </div>
 
@@ -925,6 +1155,7 @@ export const CrmKanban: React.FC<CrmKanbanProps> = ({
                       const unreadCount = contact?.id ? (unreadMap[contact.id] || 0) : 0;
                       const hasUnread = unreadCount > 0;
                       const isCardBeingDragged = draggedLead?.id === lead.id;
+                      const isDropTargetCard = dragOverLeadId === lead.id;
 
                       return (
                         <div
@@ -933,6 +1164,9 @@ export const CrmKanban: React.FC<CrmKanbanProps> = ({
                           data-draggable="true"
                           onDragStart={(e) => handleLeadDragStart(e, lead)}
                           onDragEnd={handleLeadDragEnd}
+                          onDragOver={(e) => handleLeadCardDragOver(e, lead)}
+                          onDragLeave={(e) => handleLeadCardDragLeave(e, lead)}
+                          onDrop={(e) => handleLeadCardDrop(e, lead, stage.id)}
                           onClick={() => handleCardClick(lead)}
                           style={{
                             borderLeftColor: stageStyle.dot,
@@ -942,7 +1176,8 @@ export const CrmKanban: React.FC<CrmKanbanProps> = ({
                             "group cursor-grab active:cursor-grabbing rounded-2xl border border-border bg-card/70 p-3.5 shadow-xs backdrop-blur-md transition-all hover:-translate-y-0.5 hover:border-primary/50 relative select-none",
                             selectedLead?.id === lead.id && "ring-2 ring-primary border-primary",
                             hasUnread && "ring-2 ring-primary/60 border-primary shadow-md shadow-primary/10 animate-pulse",
-                            isCardBeingDragged && "opacity-30 scale-[0.98] border-dashed border-primary shadow-inner"
+                            isCardBeingDragged && "opacity-30 scale-[0.98] border-dashed border-primary shadow-inner",
+                            isDropTargetCard && "ring-2 ring-primary border-primary bg-primary/10 shadow-lg scale-[1.01]"
                           )}
                         >
                           {/* Title & Priority Header */}
@@ -1022,33 +1257,127 @@ export const CrmKanban: React.FC<CrmKanbanProps> = ({
                               <span>{lead.notes?.length || 0} notes</span>
                             </div>
 
-                            {/* Card action buttons: Delete junk lead & Move stage */}
+                            {/* Card action buttons */}
                             <div className="flex items-center space-x-1" onClick={(e) => e.stopPropagation()}>
-                              <button
-                                type="button"
-                                onClick={() => setLeadToDelete(lead)}
-                                className="p-1 rounded-lg hover:bg-destructive/15 text-muted-foreground/50 hover:text-destructive transition-colors cursor-pointer"
-                                title="Delete Junk Lead"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                              {stageIndex > 0 && (
-                                <button
-                                  onClick={() => handleMoveStage(lead.id, stages[stageIndex - 1].id)}
-                                  className="p-1 rounded-lg hover:bg-muted text-muted-foreground hover:text-foreground transition-colors"
-                                  title={`Move to ${stages[stageIndex - 1].name}`}
-                                >
-                                  <ChevronLeft className="w-3.5 h-3.5" />
-                                </button>
-                              )}
-                              {stageIndex < stages.length - 1 && (
-                                <button
-                                  onClick={() => handleMoveStage(lead.id, stages[stageIndex + 1].id)}
-                                  className="p-1 rounded-lg hover:bg-muted text-muted-foreground hover:text-foreground transition-colors"
-                                  title={`Move to ${stages[stageIndex + 1].name}`}
-                                >
-                                  <ChevronRight className="w-3.5 h-3.5" />
-                                </button>
+                              {showArchived ? (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleRestoreLead(lead)}
+                                    className="p-1 rounded-lg hover:bg-primary/15 text-primary transition-colors cursor-pointer flex items-center gap-1 text-[10px] font-semibold"
+                                    title="Restore lead to active pipeline"
+                                  >
+                                    <ArchiveRestore className="w-3.5 h-3.5" />
+                                    <span>Restore</span>
+                                  </button>
+                                  {canDeleteRecords(currentUser) && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setLeadToDelete(lead)}
+                                      className="p-1 rounded-lg hover:bg-destructive/15 text-muted-foreground/50 hover:text-destructive transition-colors cursor-pointer"
+                                      title="Permanently Delete"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+                                </>
+                              ) : (
+                                <>
+                                  {/* Explicit Move-to-Stage Dropdown Action */}
+                                  <div className="relative">
+                                    <button
+                                      type="button"
+                                      onClick={() => setActiveMoveStageMenuLeadId(activeMoveStageMenuLeadId === lead.id ? null : lead.id)}
+                                      className="p-1 rounded-lg hover:bg-muted text-muted-foreground hover:text-primary transition-colors flex items-center gap-0.5 text-[10px] font-semibold"
+                                      title="Move directly to any stage"
+                                    >
+                                      <ArrowRightLeft className="w-3 h-3 text-primary" />
+                                      <span className="hidden sm:inline">Move</span>
+                                    </button>
+
+                                    {activeMoveStageMenuLeadId === lead.id && (
+                                      <div
+                                        onClick={(e) => e.stopPropagation()}
+                                        className="absolute bottom-full right-0 mb-1 w-48 bg-card border border-border rounded-xl shadow-2xl p-1.5 z-50 animate-in fade-in zoom-in-95 backdrop-blur-md"
+                                      >
+                                        <div className="px-2 py-1 text-[9px] font-bold uppercase tracking-wider text-muted-foreground border-b border-border/70 mb-1">
+                                          Select Destination Stage
+                                        </div>
+                                        <div className="max-h-48 overflow-y-auto space-y-0.5">
+                                          {stages.map((s) => {
+                                            const sStyle = getStageColorStyles(s.slug, s.color);
+                                            const isCurrent = s.id === lead.stage_id;
+                                            return (
+                                              <button
+                                                key={s.id}
+                                                disabled={isCurrent}
+                                                onClick={() => {
+                                                  handleMoveStage(lead.id, s.id);
+                                                  setActiveMoveStageMenuLeadId(null);
+                                                }}
+                                                className={cn(
+                                                  "w-full flex items-center gap-2 px-2 py-1 rounded-lg text-xs text-left transition-colors cursor-pointer",
+                                                  isCurrent
+                                                    ? "bg-muted/50 text-muted-foreground opacity-50 cursor-not-allowed"
+                                                    : "hover:bg-accent text-foreground"
+                                                )}
+                                              >
+                                                <span
+                                                  className="w-2 h-2 rounded-full shrink-0"
+                                                  style={{ backgroundColor: sStyle.dot }}
+                                                />
+                                                <span className="truncate flex-1">{s.name}</span>
+                                                {isCurrent && <span className="text-[9px] text-muted-foreground">Current</span>}
+                                              </button>
+                                            );
+                                          })}
+                                        </div>
+                                      </div>
+                                    )}
+                                  </div>
+
+                                  {/* Archive Lead Button (Recoverable Soft-Delete) */}
+                                  <button
+                                    type="button"
+                                    onClick={() => handleArchiveLead(lead)}
+                                    className="p-1 rounded-lg hover:bg-amber-500/15 text-muted-foreground/60 hover:text-amber-500 transition-colors cursor-pointer"
+                                    title="Archive lead (recoverable soft-delete)"
+                                  >
+                                    <Archive className="w-3.5 h-3.5" />
+                                  </button>
+
+                                  {/* Permanent Delete Lead Button */}
+                                  {canDeleteRecords(currentUser) && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setLeadToDelete(lead)}
+                                      className="p-1 rounded-lg hover:bg-destructive/15 text-muted-foreground/40 hover:text-destructive transition-colors cursor-pointer"
+                                      title="Permanently Delete Junk Lead"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+
+                                  {/* Prev / Next Stage Arrows */}
+                                  {stageIndex > 0 && (
+                                    <button
+                                      onClick={() => handleMoveStage(lead.id, stages[stageIndex - 1].id)}
+                                      className="p-1 rounded-lg hover:bg-muted text-muted-foreground hover:text-foreground transition-colors"
+                                      title={`Move left to ${stages[stageIndex - 1].name}`}
+                                    >
+                                      <ChevronLeft className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+                                  {stageIndex < stages.length - 1 && (
+                                    <button
+                                      onClick={() => handleMoveStage(lead.id, stages[stageIndex + 1].id)}
+                                      className="p-1 rounded-lg hover:bg-muted text-muted-foreground hover:text-foreground transition-colors"
+                                      title={`Move right to ${stages[stageIndex + 1].name}`}
+                                    >
+                                      <ChevronRight className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+                                </>
                               )}
                             </div>
                           </div>
@@ -1074,6 +1403,7 @@ export const CrmKanban: React.FC<CrmKanbanProps> = ({
           onOpenTemplateModal={onOpenTemplateModal}
           stages={stages}
           universalVarKeys={universalVarKeys}
+          currentUser={currentUser}
         />
       )}
 
@@ -1376,6 +1706,18 @@ export const CrmKanban: React.FC<CrmKanbanProps> = ({
         activeStageFilter={activeStageFilter}
         searchQuery={searchQuery}
       />
+
+      {/* Import Leads Modal (Pipeline Entry Point) */}
+      {isUploadModalOpen && (
+        <LeadUploadModal
+          isOpen={isUploadModalOpen}
+          stages={stages}
+          onClose={() => setIsUploadModalOpen(false)}
+          onSuccess={() => {
+            fetchData();
+          }}
+        />
+      )}
 
     </div>
   );

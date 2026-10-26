@@ -1,5 +1,5 @@
 import React from 'react';
-import { Search, Moon, Sun, Bell, LogOut } from 'lucide-react';
+import { Search, Moon, Sun, Bell, LogOut, Menu, Sparkles } from 'lucide-react';
 import { useTheme } from '@/lib/theme';
 import { Button } from '@/components/ui/button';
 import type { AuthUser } from '@/lib/auth';
@@ -11,6 +11,8 @@ interface NavbarProps {
   onOpenNotifications?: () => void;
   searchQuery?: string;
   onSearchChange?: (query: string) => void;
+  onToggleMobileMenu?: () => void;
+  onOpenCrmAgent?: () => void;
 }
 
 export const Navbar: React.FC<NavbarProps> = ({
@@ -20,12 +22,25 @@ export const Navbar: React.FC<NavbarProps> = ({
   onOpenNotifications,
   searchQuery = '',
   onSearchChange,
+  onToggleMobileMenu,
+  onOpenCrmAgent,
 }) => {
   const { theme, toggle } = useTheme();
   const isLight = theme === 'light';
 
   return (
-    <header className="sticky top-0 z-20 flex h-16 sm:h-20 shrink-0 items-center gap-3 border-b border-border bg-background/85 px-4 backdrop-blur-xl md:px-7 transition-colors">
+    <header className="sticky top-0 z-20 flex h-16 sm:h-20 shrink-0 items-center gap-2 sm:gap-3 border-b border-border bg-background/85 px-3 sm:px-4 backdrop-blur-xl md:px-7 transition-colors">
+      {/* Mobile Drawer Hamburger Button */}
+      <Button
+        variant="ghost"
+        size="icon"
+        className="md:hidden rounded-xl text-muted-foreground hover:text-foreground shrink-0"
+        onClick={onToggleMobileMenu}
+        aria-label="Open mobile navigation menu"
+      >
+        <Menu className="size-5" />
+      </Button>
+
       {/* Search Bar with ⌘ Space Pill */}
       <div className="relative hidden max-w-md flex-1 md:block">
         <Search className="absolute left-3.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground pointer-events-none" />
@@ -43,6 +58,18 @@ export const Navbar: React.FC<NavbarProps> = ({
 
       {/* Right Controls */}
       <div className="ml-auto flex items-center gap-1.5 sm:gap-2">
+        {/* CRM Agent AI Button */}
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={onOpenCrmAgent}
+          className="rounded-xl border-amber-500/40 bg-amber-500/10 text-amber-500 hover:bg-amber-500/20 hover:text-amber-400 text-xs font-bold gap-1.5 shadow-2xs cursor-pointer px-2.5 sm:px-3 transition-all hover:scale-105"
+          title="Open CRM AI Agent Panel"
+        >
+          <Sparkles className="size-3.5 text-amber-500 animate-pulse" />
+          <span className="inline">CRM Agent</span>
+        </Button>
+
         {/* Dark / Light Mode Toggle */}
         <Button
           variant="ghost"
@@ -74,17 +101,17 @@ export const Navbar: React.FC<NavbarProps> = ({
         {/* User Profile Chip */}
         <div className="hidden items-center gap-2.5 border-l border-border pl-3 sm:flex">
           <div 
-            className="size-8 rounded-full bg-violet flex items-center justify-center text-xs font-semibold text-white shadow-sm shrink-0"
+            className="size-8 rounded-full bg-violet-600 flex items-center justify-center text-xs font-bold text-white shadow-sm shrink-0 uppercase"
             title={currentUser?.email || 'admin@livmore.online'}
           >
-            LR
+            {(currentUser?.name || 'A').charAt(0)}
           </div>
-          <div className="max-w-32 min-w-0">
-            <p className="truncate text-xs font-medium text-foreground">
+          <div className="max-w-36 min-w-0">
+            <p className="truncate text-xs font-semibold text-foreground">
               {currentUser?.name || 'Livmore Admin'}
             </p>
-            <p className="truncate text-[10px] text-muted-foreground">
-              Internal Admin
+            <p className="truncate text-[10px] text-muted-foreground uppercase font-mono">
+              {currentUser?.role ? `${currentUser.role} Role` : 'Admin Role'}
             </p>
           </div>
         </div>

@@ -45,6 +45,7 @@ import {
   toggleLeadFollowupStatus
 } from '@/lib/followups';
 import { parseSiteVisitDateTime } from '@/lib/templates';
+import { canDeleteRecords, canEditRecords, type AuthUser } from '@/lib/auth';
 import type { MediaItem } from '@/components/media/MediaLibraryView';
 import type { CrmLead, CrmStage, CrmTask, CrmNote, Message, Conversation, CallLog, Contact } from '@/types/database';
 
@@ -55,6 +56,7 @@ export interface LeadProfileModalProps {
   onOpenTemplateModal?: (contact: Contact) => void;
   stages?: CrmStage[];
   universalVarKeys?: string[];
+  currentUser?: AuthUser | null;
 }
 
 export const LeadProfileModal: React.FC<LeadProfileModalProps> = ({
@@ -64,6 +66,7 @@ export const LeadProfileModal: React.FC<LeadProfileModalProps> = ({
   onOpenTemplateModal,
   stages: passedStages,
   universalVarKeys: passedUniversalKeys,
+  currentUser,
 }) => {
   const [currentLead, setCurrentLead] = useState<CrmLead>(initialLead);
   const [stages, setStages] = useState<CrmStage[]>(passedStages || []);
@@ -1237,16 +1240,18 @@ export const LeadProfileModal: React.FC<LeadProfileModalProps> = ({
               </div>
             </div>
 
-            {/* Delete Junk Lead Button */}
-            <button
-              type="button"
-              onClick={() => setIsDeleteDialogOpen(true)}
-              disabled={isDeletingLead}
-              className="p-2 text-rose-500/70 hover:text-rose-500 hover:bg-rose-500/10 rounded-xl transition-colors cursor-pointer border border-transparent hover:border-rose-500/25"
-              title="Delete Junk Lead (permanently erase lead, chats, calls & tasks)"
-            >
-              <Trash2 className="w-5 h-5" />
-            </button>
+            {/* Delete Junk Lead Button (Authorized Admin only) */}
+            {canDeleteRecords(currentUser) && (
+              <button
+                type="button"
+                onClick={() => setIsDeleteDialogOpen(true)}
+                disabled={isDeletingLead}
+                className="p-2 text-rose-500/70 hover:text-rose-500 hover:bg-rose-500/10 rounded-xl transition-colors cursor-pointer border border-transparent hover:border-rose-500/25"
+                title="Delete Junk Lead (permanently erase lead, chats, calls & tasks)"
+              >
+                <Trash2 className="w-5 h-5" />
+              </button>
+            )}
 
             <button
               onClick={onClose}

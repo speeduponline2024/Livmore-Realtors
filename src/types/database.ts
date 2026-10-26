@@ -105,6 +105,9 @@ export interface CrmLead {
   preferred_location: string | null;
   timeline: string | null;
   source?: string | null;
+  position?: number;
+  is_archived?: boolean;
+  assigned_to_executive_id?: string | null;
   preferred_call_time?: string | null;
   call_status?: 'pending' | 'calling' | 'completed' | 'no-answer' | 'failed';
   priority: 'low' | 'medium' | 'high' | 'urgent';
@@ -188,4 +191,24 @@ export interface CallLog {
   // Joined relation
   lead?: CrmLead;
   contact?: Contact;
+}
+
+export type UserRole = 'admin' | 'editor' | 'user';
+
+export interface SalesExecutive {
+  id: string;
+  name: string;
+  email: string;
+  phone?: string | null;
+  role: UserRole;
+  password_hash?: string;
+  must_change_password: boolean;
+  is_active: boolean;
+  notifications_enabled: boolean;
+  invitation_status: 'pending' | 'accepted' | 'revoked';
+  invitation_token?: string | null;
+  invitation_sent_at?: string | null;
+  last_login_at?: string | null;
+  created_at: string;
+  updated_at: string;
 }

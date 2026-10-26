@@ -28,7 +28,7 @@ import type {
   Message 
 } from '@/types/database';
 
-export type TimeRange = 'today' | 'yesterday' | '7d' | '30d' | 'all';
+export type TimeRange = 'today' | 'yesterday' | '7d' | '30d' | 'all' | 'custom';
 
 export type CrmTaskWithLead = CrmTask & {
   lead?: CrmLead;
@@ -50,6 +50,14 @@ export const AnalyticsDashboardView: React.FC<AnalyticsDashboardViewProps> = ({
   onOpenKanban,
 }) => {
   const [timeRange, setTimeRange] = useState<TimeRange>('today');
+  const [customStartDate, setCustomStartDate] = useState(() => {
+    const d = new Date();
+    d.setDate(d.getDate() - 14);
+    return d.toISOString().split('T')[0];
+  });
+  const [customEndDate, setCustomEndDate] = useState(() => {
+    return new Date().toISOString().split('T')[0];
+  });
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
 
@@ -167,6 +175,13 @@ export const AnalyticsDashboardView: React.FC<AnalyticsDashboardViewProps> = ({
       return date >= thirtyDaysAgo;
     }
 
+    if (range === 'custom') {
+      if (!customStartDate && !customEndDate) return true;
+      const start = customStartDate ? new Date(customStartDate + 'T00:00:00').getTime() : 0;
+      const end = customEndDate ? new Date(customEndDate + 'T23:59:59.999').getTime() : Infinity;
+      return date >= start && date <= end;
+    }
+
     return true;
   };
 
@@ -204,18 +219,28 @@ export const AnalyticsDashboardView: React.FC<AnalyticsDashboardViewProps> = ({
       return date >= sixtyDaysAgo && date < thirtyDaysAgo;
     }
 
+    if (range === 'custom') {
+      if (!customStartDate || !customEndDate) return false;
+      const start = new Date(customStartDate + 'T00:00:00').getTime();
+      const end = new Date(customEndDate + 'T23:59:59.999').getTime();
+      const span = Math.max(24 * 60 * 60 * 1000, end - start);
+      const prevStart = start - span;
+      const prevEnd = start - 1;
+      return date >= prevStart && date <= prevEnd;
+    }
+
     return false;
   };
 
   // Filtered dataset according to selected range
-  const filteredLeads = useMemo(() => leads.filter(l => isDateInRange(l.created_at, timeRange)), [leads, timeRange]);
-  const prevLeads = useMemo(() => leads.filter(l => isDateInPreviousPeriod(l.created_at, timeRange)), [leads, timeRange]);
+  const filteredLeads = useMemo(() => leads.filter(l => isDateInRange(l.created_at, timeRange)), [leads, timeRange, customStartDate, customEndDate]);
+  const prevLeads = useMemo(() => leads.filter(l => isDateInPreviousPeriod(l.created_at, timeRange)), [leads, timeRange, customStartDate, customEndDate]);
 
-  const filteredCalls = useMemo(() => callLogs.filter(c => isDateInRange(c.created_at || c.call_started_at, timeRange)), [callLogs, timeRange]);
-  const prevCalls = useMemo(() => callLogs.filter(c => isDateInPreviousPeriod(c.created_at || c.call_started_at, timeRange)), [callLogs, timeRange]);
+  const filteredCalls = useMemo(() => callLogs.filter(c => isDateInRange(c.created_at || c.call_started_at, timeRange)), [callLogs, timeRange, customStartDate, customEndDate]);
+  const prevCalls = useMemo(() => callLogs.filter(c => isDateInPreviousPeriod(c.created_at || c.call_started_at, timeRange)), [callLogs, timeRange, customStartDate, customEndDate]);
 
-  const filteredMessages = useMemo(() => messages.filter(m => isDateInRange(m.created_at, timeRange)), [messages, timeRange]);
-  const prevMessages = useMemo(() => messages.filter(m => isDateInPreviousPeriod(m.created_at, timeRange)), [messages, timeRange]);
+  const filteredMessages = useMemo(() => messages.filter(m => isDateInRange(m.created_at, timeRange)), [messages, timeRange, customStartDate, customEndDate]);
+  const prevMessages = useMemo(() => messages.filter(m => isDateInPreviousPeriod(m.created_at, timeRange)), [messages, timeRange, customStartDate, customEndDate]);
 
   // Lead metrics
   const totalLeadsCount = filteredLeads.length;
@@ -391,38 +416,94 @@ export const AnalyticsDashboardView: React.FC<AnalyticsDashboardViewProps> = ({
         </div>
 
         {/* Time Filter Pills */}
-        <div className="flex items-center gap-1.5 bg-muted/40 p-1 rounded-xl border border-border shrink-0 self-start md:self-auto overflow-x-auto max-w-full">
-          {(
-            [
-              { id: 'today', label: 'Today' },
-              { id: 'yesterday', label: 'Yesterday' },
-              { id: '7d', label: 'Last 7 Days' },
-              { id: '30d', label: 'Last 30 Days' },
-              { id: 'all', label: 'All Time' },
-            ] as const
-          ).map(tab => (
+        <div className="flex flex-col md:items-end gap-2 shrink-0 self-start md:self-auto max-w-full">
+          <div className="flex items-center gap-1.5 bg-muted/40 p-1 rounded-xl border border-border overflow-x-auto max-w-full">
+            {(
+              [
+                { id: 'today', label: 'Today' },
+                { id: 'yesterday', label: 'Yesterday' },
+                { id: '7d', label: 'Last 7 Days' },
+                { id: '30d', label: 'Last 30 Days' },
+                { id: 'all', label: 'All Time' },
+                { id: 'custom', label: 'Custom' },
+              ] as const
+            ).map(tab => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setTimeRange(tab.id)}
+                className={cn(
+                  "px-3 py-1.5 rounded-lg text-xs font-medium transition-all cursor-pointer whitespace-nowrap font-sans",
+                  timeRange === tab.id
+                    ? "bg-primary text-primary-foreground font-bold shadow-[0_0_16px_var(--primary-glow)]"
+                    : "text-muted-foreground hover:text-foreground hover:bg-card/50"
+                )}
+              >
+                {tab.label}
+              </button>
+            ))}
             <button
-              key={tab.id}
               type="button"
-              onClick={() => setTimeRange(tab.id)}
-              className={cn(
-                "px-3 py-1.5 rounded-lg text-xs font-medium transition-all cursor-pointer whitespace-nowrap font-sans",
-                timeRange === tab.id
-                  ? "bg-primary text-primary-foreground font-bold shadow-[0_0_16px_var(--primary-glow)]"
-                  : "text-muted-foreground hover:text-foreground hover:bg-card/50"
-              )}
+              onClick={() => fetchDashboardData(true)}
+              title="Refresh analytics data"
+              className="p-1.5 text-muted-foreground hover:text-foreground rounded-lg hover:bg-card/50 transition-colors ml-1 cursor-pointer"
             >
-              {tab.label}
+              <RefreshCw className={cn("w-3.5 h-3.5", isRefreshing && "animate-spin text-primary")} />
             </button>
-          ))}
-          <button
-            type="button"
-            onClick={() => fetchDashboardData(true)}
-            title="Refresh analytics data"
-            className="p-1.5 text-muted-foreground hover:text-foreground rounded-lg hover:bg-card/50 transition-colors ml-1 cursor-pointer"
-          >
-            <RefreshCw className={cn("w-3.5 h-3.5", isRefreshing && "animate-spin text-primary")} />
-          </button>
+          </div>
+
+          {/* Custom Date Range Picker bar */}
+          {timeRange === 'custom' && (
+            <div className="flex flex-wrap items-center gap-2 p-2 bg-card/80 border border-primary/30 rounded-xl shadow-xs text-xs animate-in fade-in duration-150">
+              <div className="flex items-center gap-1.5">
+                <span className="text-[11px] font-semibold text-muted-foreground">From:</span>
+                <input
+                  type="date"
+                  value={customStartDate}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setCustomStartDate(val);
+                    if (customEndDate && val > customEndDate) {
+                      setCustomEndDate(val);
+                    }
+                  }}
+                  className="px-2 py-1 bg-background border border-border rounded-lg text-xs text-foreground focus:outline-hidden focus:ring-1 focus:ring-primary cursor-pointer font-sans"
+                />
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <span className="text-[11px] font-semibold text-muted-foreground">To:</span>
+                <input
+                  type="date"
+                  value={customEndDate}
+                  min={customStartDate}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (val >= customStartDate) {
+                      setCustomEndDate(val);
+                    } else {
+                      toastError('End date cannot be earlier than start date');
+                    }
+                  }}
+                  className="px-2 py-1 bg-background border border-border rounded-lg text-xs text-foreground focus:outline-hidden focus:ring-1 focus:ring-primary cursor-pointer font-sans"
+                />
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  const d = new Date();
+                  const end = d.toISOString().split('T')[0];
+                  d.setDate(d.getDate() - 14);
+                  setCustomStartDate(d.toISOString().split('T')[0]);
+                  setCustomEndDate(end);
+                }}
+                className="px-2 py-1 bg-muted/60 hover:bg-muted text-muted-foreground hover:text-foreground rounded-lg text-[11px] font-medium transition-colors cursor-pointer"
+              >
+                Reset
+              </button>
+            </div>
+          )}
         </div>
       </div>
 

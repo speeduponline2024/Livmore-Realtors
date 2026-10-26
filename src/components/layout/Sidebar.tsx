@@ -6,7 +6,7 @@ import {
   Zap, 
   Settings, 
   CheckCircle2, 
-  AlertCircle,
+  AlertCircle, 
   RefreshCw, 
   ChevronLeft,
   ChevronRight,
@@ -14,13 +14,16 @@ import {
   CalendarClock,
   FolderArchive,
   LogOut,
-  LayoutTemplate
+  LayoutTemplate,
+  BarChart3,
+  Users2,
+  X
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import type { MetaSettings } from '@/types/database';
 import type { AuthUser } from '@/lib/auth';
 
-export type AppTab = 'dashboard' | 'crm' | 'chat' | 'templates' | 'followups' | 'voice' | 'media' | 'automation' | 'settings';
+export type AppTab = 'dashboard' | 'crm' | 'chat' | 'analytics' | 'team' | 'templates' | 'followups' | 'voice' | 'media' | 'automation' | 'settings';
 
 interface SidebarProps {
   activeTab: AppTab;
@@ -35,6 +38,8 @@ interface SidebarProps {
   setIsCollapsed: (collapsed: boolean) => void;
   currentUser?: AuthUser | null;
   onLogout?: () => void;
+  isMobileOpen?: boolean;
+  onCloseMobile?: () => void;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -50,13 +55,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
   setIsCollapsed,
   currentUser,
   onLogout,
+  isMobileOpen = false,
+  onCloseMobile,
 }) => {
   const isConnected = metaSettings?.is_connected;
 
   const navItems = [
     {
       id: 'dashboard' as const,
-      label: 'Dashboard',
+      label: 'Command Centre',
       icon: LayoutDashboard,
     },
     {
@@ -71,6 +78,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
       icon: MessageSquare,
       badge: unreadCount > 0 ? unreadCount : null,
       isUnread: true,
+    },
+    {
+      id: 'analytics' as const,
+      label: 'Analytics',
+      icon: BarChart3,
+    },
+    {
+      id: 'team' as const,
+      label: 'Sales Team',
+      icon: Users2,
     },
     {
       id: 'templates' as const,
@@ -106,64 +123,90 @@ export const Sidebar: React.FC<SidebarProps> = ({
   ];
 
   return (
-    <aside
-      className={cn(
-        "h-screen sticky top-0 z-30 bg-sidebar border-r border-sidebar-border shadow-sm flex flex-col transition-all duration-300 select-none shrink-0 text-sidebar-foreground",
-        isCollapsed ? "w-[72px]" : "w-64"
+    <>
+      {/* Mobile Backdrop Overlay */}
+      {isMobileOpen && (
+        <div
+          onClick={onCloseMobile}
+          className="fixed inset-0 bg-black/70 backdrop-blur-xs z-40 md:hidden animate-in fade-in duration-200"
+          aria-hidden="true"
+        />
       )}
-    >
-      {/* Sidebar Header / Brand */}
-      <div className="h-16 sm:h-20 border-b border-sidebar-border flex items-center justify-between px-3.5">
-        <div className="flex items-center space-x-3 overflow-hidden">
-          <div className="size-9 rounded-xl bg-primary/10 border border-primary/25 flex items-center justify-center text-primary font-bold text-sm shrink-0 shadow-sm">
-            LR
-          </div>
-          {!isCollapsed && (
-            <div className="truncate min-w-0">
-              <p className="font-display font-semibold text-base tracking-tight text-sidebar-foreground">Livmore</p>
-              <p className="text-[10px] text-muted-foreground uppercase tracking-wider font-medium font-sans">REALTORS CRM</p>
-            </div>
-          )}
-        </div>
 
-        {/* Collapse Toggle Button */}
-        <button
-          onClick={() => setIsCollapsed(!isCollapsed)}
-          className="p-1.5 rounded-lg text-muted-foreground hover:text-sidebar-foreground hover:bg-sidebar-accent transition-colors"
-          title={isCollapsed ? "Expand Sidebar" : "Collapse Sidebar"}
-        >
-          {isCollapsed ? (
-            <ChevronRight className="w-4 h-4" />
-          ) : (
-            <ChevronLeft className="w-4 h-4" />
-          )}
-        </button>
-      </div>
-
-      {/* Navigation Items */}
-      <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
-        <div className={cn("px-2 py-1 text-[11px] font-medium text-muted-foreground uppercase tracking-wider", isCollapsed && "sr-only")}>
-          Workspace
-        </div>
-
-        {navItems.map((item) => {
-          const Icon = item.icon;
-          const isActive = activeTab === item.id;
-
-          return (
-            <button
-              key={item.id}
-              onClick={() => setActiveTab(item.id)}
+      <aside
+        className={cn(
+          "h-screen sticky top-0 bg-sidebar border-r border-sidebar-border shadow-sm flex flex-col transition-all duration-300 select-none shrink-0 text-sidebar-foreground",
+          isMobileOpen 
+            ? "fixed inset-y-0 left-0 z-50 w-72 flex shadow-2xl animate-in slide-in-from-left duration-200" 
+            : "hidden md:flex",
+          isCollapsed ? "md:w-[76px]" : "md:w-68"
+        )}
+      >
+        {/* Sidebar Header / Brand with Official Livmore Logo */}
+        <div className="h-18 sm:h-20 border-b border-sidebar-border flex items-center justify-between px-3.5">
+          <div className="flex items-center space-x-2.5 overflow-hidden">
+            <img
+              src="/logo.png"
+              alt="Livmore Realtors"
               className={cn(
-                "w-full flex items-center rounded-xl text-xs font-medium transition-all group relative cursor-pointer",
-                isCollapsed ? "justify-center py-3 px-2" : "px-3.5 py-2.5 space-x-3",
-                isActive
-                  ? "bg-sidebar-primary text-sidebar-primary-foreground font-semibold shadow-xs"
-                  : "text-muted-foreground hover:text-sidebar-foreground hover:bg-sidebar-accent"
+                "object-contain transition-all duration-300",
+                isCollapsed ? "h-9 w-9 object-center" : "h-11 max-w-[175px]"
               )}
-              title={isCollapsed ? item.label : undefined}
+            />
+          </div>
+
+          {/* Close for mobile & Collapse for desktop */}
+          <div className="flex items-center space-x-1">
+            {onCloseMobile && (
+              <button
+                onClick={onCloseMobile}
+                className="md:hidden p-1.5 rounded-lg text-muted-foreground hover:text-sidebar-foreground hover:bg-sidebar-accent transition-colors cursor-pointer"
+                title="Close Navigation"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            )}
+            <button
+              onClick={() => setIsCollapsed(!isCollapsed)}
+              className="hidden md:block p-1.5 rounded-lg text-muted-foreground hover:text-sidebar-foreground hover:bg-sidebar-accent transition-colors cursor-pointer"
+              title={isCollapsed ? "Expand Sidebar" : "Collapse Sidebar"}
             >
-              <Icon className={cn("w-4 h-4 shrink-0", isActive ? "text-sidebar-primary-foreground" : "text-muted-foreground group-hover:text-sidebar-foreground")} />
+              {isCollapsed ? (
+                <ChevronRight className="w-4.5 h-4.5" />
+              ) : (
+                <ChevronLeft className="w-4.5 h-4.5" />
+              )}
+            </button>
+          </div>
+        </div>
+
+        {/* Navigation Items with Enhanced Readability & Font Sizing */}
+        <nav className="flex-1 p-3 space-y-1.5 overflow-y-auto">
+          <div className={cn("px-2 py-1 text-xs font-semibold text-muted-foreground uppercase tracking-wider", isCollapsed && "sr-only")}>
+            Workspace
+          </div>
+
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const isActive = activeTab === item.id;
+
+            return (
+              <button
+                key={item.id}
+                onClick={() => {
+                  setActiveTab(item.id);
+                  onCloseMobile?.();
+                }}
+                className={cn(
+                  "w-full flex items-center rounded-xl text-[13.5px] font-medium transition-all group relative cursor-pointer",
+                  isCollapsed ? "justify-center py-3 px-2" : "px-3.5 py-2.5 space-x-3.5",
+                  isActive
+                    ? "bg-sidebar-primary text-sidebar-primary-foreground font-semibold shadow-xs"
+                    : "text-muted-foreground hover:text-sidebar-foreground hover:bg-sidebar-accent"
+                )}
+                title={isCollapsed ? item.label : undefined}
+              >
+              <Icon className={cn("w-4.5 h-4.5 shrink-0", isActive ? "text-sidebar-primary-foreground" : "text-muted-foreground group-hover:text-sidebar-foreground")} />
               
               {!isCollapsed && (
                 <span className="flex-1 text-left truncate">{item.label}</span>
@@ -172,13 +215,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
               {item.badge !== null && item.badge !== undefined && (
                 <span
                   className={cn(
-                    "px-2 py-0.5 text-[10px] font-semibold rounded-full tabular-nums",
+                    "px-2 py-0.5 text-xs font-semibold rounded-full tabular-nums",
                     isActive
                       ? "bg-sidebar-primary-foreground text-sidebar-primary"
                       : item.isUnread
                       ? "bg-primary text-primary-foreground"
                       : "bg-muted text-muted-foreground",
-                    isCollapsed && "absolute top-1.5 right-1.5 min-w-[16px] h-4 flex items-center justify-center text-[9px] px-1"
+                    isCollapsed && "absolute top-1.5 right-1.5 min-w-[16px] h-4 flex items-center justify-center text-[10px] px-1"
                   )}
                 >
                   {item.badge}
@@ -195,38 +238,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <button
           onClick={() => setActiveTab('settings')}
           className={cn(
-            "w-full flex items-center rounded-xl transition-all border",
+            "w-full flex items-center rounded-xl transition-all border text-xs font-medium cursor-pointer",
             isCollapsed ? "justify-center p-2.5" : "px-3 py-2 space-x-2.5",
             isConnected
-              ? "bg-emerald-500/10 text-emerald-400 border-emerald-500/20 hover:bg-emerald-500/20"
-              : "bg-amber-500/10 text-amber-400 border-amber-500/20 hover:bg-amber-500/20"
+              ? "bg-emerald-500/10 border-emerald-500/20 text-emerald-400 hover:bg-emerald-500/15"
+              : "bg-amber-500/10 border-amber-500/20 text-amber-400 hover:bg-amber-500/15"
           )}
-          title={isConnected ? "Meta WhatsApp API Connected" : "Meta API Not Connected"}
+          title={isConnected ? "Meta Cloud API Connected" : "Meta Setup Needed"}
         >
-          <span className="relative flex h-2 w-2 shrink-0">
-            <span
-              className={cn(
-                "animate-ping absolute inline-flex h-full w-full rounded-full opacity-75",
-                isConnected ? "bg-emerald-400" : "bg-amber-400"
-              )}
-            />
-            <span
-              className={cn(
-                "relative inline-flex rounded-full h-2 w-2",
-                isConnected ? "bg-emerald-500" : "bg-amber-500"
-              )}
-            />
-          </span>
-
+          <div className={cn("size-2 rounded-full shrink-0", isConnected ? "bg-emerald-400 animate-pulse" : "bg-amber-400")} />
+          
           {!isCollapsed && (
-            <div className="flex-1 text-left min-w-0">
-              <p className="text-[11px] font-bold leading-tight truncate">
-                {isConnected ? "Meta Connected" : "Connect Meta"}
-              </p>
-              <p className="text-[10px] text-muted-foreground truncate">
-                {isConnected ? "Cloud API Active" : "Click to setup"}
-              </p>
-            </div>
+            <span className="flex-1 text-left truncate">
+              {isConnected ? "Meta Connected" : "Configure Meta"}
+            </span>
           )}
 
           {!isCollapsed && (
@@ -243,7 +268,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           onClick={onRefresh}
           disabled={isRefreshing}
           className={cn(
-            "w-full flex items-center rounded-xl text-xs font-medium text-muted-foreground hover:text-sidebar-foreground hover:bg-sidebar-accent transition-colors",
+            "w-full flex items-center rounded-xl text-xs font-medium text-muted-foreground hover:text-sidebar-foreground hover:bg-sidebar-accent transition-colors cursor-pointer",
             isCollapsed ? "justify-center p-2" : "px-3 py-2 space-x-2"
           )}
           title="Refresh Data"
@@ -257,18 +282,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <div className={cn("flex items-center min-w-0", isCollapsed ? "justify-center" : "justify-between")}>
             <div className={cn("flex items-center min-w-0", !isCollapsed && "space-x-2.5")}>
               <div 
-                className="size-8 rounded-full bg-violet text-white font-semibold text-xs flex items-center justify-center shrink-0 shadow-sm"
+                className="size-8 rounded-full bg-violet-600 text-white font-bold text-xs flex items-center justify-center shrink-0 shadow-sm"
                 title={currentUser?.email || 'admin@livmore.online'}
               >
-                LR
+                {(currentUser?.name || 'A').charAt(0).toUpperCase()}
               </div>
               {!isCollapsed && (
                 <div className="flex-1 min-w-0">
                   <p className="text-xs font-semibold text-sidebar-foreground truncate">
                     {currentUser?.name || 'Livmore Admin'}
                   </p>
-                  <p className="text-[10px] text-muted-foreground truncate" title={currentUser?.email || 'admin@livmore.online'}>
-                    LIVMORE REALTORS
+                  <p className="text-[10px] text-muted-foreground truncate uppercase font-mono tracking-wider">
+                    {currentUser?.role ? `${currentUser.role} ACCESS` : 'ADMIN ACCESS'}
                   </p>
                 </div>
               )}
@@ -277,10 +302,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
             {!isCollapsed && onLogout && (
               <button
                 onClick={onLogout}
-                className="p-1.5 rounded-lg text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors shrink-0"
+                className="p-1.5 rounded-lg text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors shrink-0 cursor-pointer"
                 title="Log Out"
               >
-                <LogOut className="w-3.5 h-3.5" />
+                <LogOut className="w-4 h-4" />
               </button>
             )}
           </div>
@@ -288,15 +313,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
           {isCollapsed && onLogout && (
             <button
               onClick={onLogout}
-              className="w-full mt-2 flex justify-center p-2 rounded-xl text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors"
+              className="w-full mt-2 flex justify-center p-2 rounded-xl text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors cursor-pointer"
               title="Log Out"
             >
-              <LogOut className="w-3.5 h-3.5" />
+              <LogOut className="w-4 h-4" />
             </button>
           )}
         </div>
       </div>
     </aside>
+  </>
   );
 };
 

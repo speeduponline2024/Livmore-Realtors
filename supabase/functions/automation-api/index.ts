@@ -1538,6 +1538,288 @@ Deno.serve(async (req: Request) => {
       });
     }
 
+    // Action: Create Sales Executive (With secure hashing & invitation link)
+    if (action === "create_sales_executive" || action === "add_sales_executive" || action === "add_sales_exec") {
+      const name = String(body.name || "").trim();
+      const email = String(body.email || "").trim().toLowerCase();
+      const phone = String(body.phone || body.phone_number || "").trim();
+      const role = ["admin", "editor", "user"].includes(String(body.role || "").toLowerCase()) ? String(body.role).toLowerCase() : "user";
+      const initialPassword = String(body.password || body.initial_password || "").trim();
+      const notificationsEnabled = body.notifications_enabled ?? true;
+      const isActive = body.is_active ?? true;
+
+      if (!name) {
+        return new Response(JSON.stringify({ success: false, error: "Executive full name is required." }), {
+          status: 400,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+      if (!email || !email.includes("@")) {
+        return new Response(JSON.stringify({ success: false, error: "A valid email address is required." }), {
+          status: 400,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+      if (!initialPassword || initialPassword.length < 6) {
+        return new Response(JSON.stringify({ success: false, error: "Initial password must be at least 6 characters." }), {
+          status: 400,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      // Hash password using Web Crypto API SHA-256
+      const msgUint8 = new TextEncoder().encode(initialPassword);
+      const hashBuffer = await crypto.subtle.digest("SHA-256", msgUint8);
+      const hashArray = Array.from(new Uint8Array(hashBuffer));
+      const passwordHash = hashArray.map((b) => b.toString(16).padStart(2, "0")).join("");
+
+      // Generate unique invitation token
+      const inviteToken = "inv_" + crypto.randomUUID().replace(/-/g, "");
+
+      // Check if email already exists
+      const { data: existing } = await supabase
+        .from("sales_executives")
+        .select("id, email")
+        .ilike("email", email)
+        .maybeSingle();
+
+      if (existing) {
+        return new Response(JSON.stringify({ success: false, error: "An executive with this email address already exists." }), {
+          status: 400,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      const { data: newExec, error: insertError } = await supabase
+        .from("sales_executives")
+        .insert({
+          name,
+          email,
+          phone: phone || null,
+          role,
+          password_hash: passwordHash,
+          must_change_password: true,
+          is_active: isActive,
+          notifications_enabled: notificationsEnabled,
+          invitation_status: "pending",
+          invitation_token: inviteToken,
+          invitation_sent_at: new Date().toISOString(),
+        })
+        .select()
+        .single();
+
+      if (insertError) {
+        console.error("[create_sales_executive] DB insert error:", insertError);
+        return new Response(JSON.stringify({ success: false, error: `Database error: ${insertError.message}` }), {
+          status: 500,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      // Optionally register user in Supabase auth
+      try {
+        await supabase.auth.admin.createUser({
+          email,
+          password: initialPassword,
+          email_confirm: true,
+          user_metadata: { name, role, phone },
+        });
+      } catch (authErr) {
+        console.warn("[create_sales_executive] Non-blocking Supabase auth user creation:", authErr);
+      }
+
+      // If notifications enabled and phone provided, sync with team_notification_recipients
+      if (notificationsEnabled && phone) {
+        try {
+          const cleanPhone = phone.replace(/\D/g, "");
+          const formattedPhone = cleanPhone.length === 10 ? `91${cleanPhone}` : cleanPhone;
+          const { data: autoCfg } = await supabase.from("automation_settings").select("id, team_notification_recipients").limit(1).maybeSingle();
+          const currentRecs = Array.isArray(autoCfg?.team_notification_recipients) ? autoCfg.team_notification_recipients : [];
+          if (!currentRecs.some((r: any) => r.phone === formattedPhone || r.email === email)) {
+            const updatedRecs = [...currentRecs, {
+              id: `exec_${newExec.id}`,
+              name,
+              phone: formattedPhone,
+              is_enabled: true,
+              notify_on_call: true,
+              notify_on_site_visit: true,
+            }];
+            await supabase.from("automation_settings").update({
+              team_notification_recipients: updatedRecs,
+              updated_at: new Date().toISOString(),
+            }).eq("id", autoCfg?.id);
+          }
+        } catch (e) {
+          console.warn("[create_sales_executive] team notifications sync warning:", e);
+        }
+      }
+
+      return new Response(JSON.stringify({
+        success: true,
+        message: `Sales executive ${name} created successfully.`,
+        executive: newExec,
+        invitation_token: inviteToken,
+      }), {
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
+    // Action: Update Sales Executive
+    if (action === "update_sales_executive") {
+      const execId = body.id || body.executive_id;
+      if (!execId) {
+        return new Response(JSON.stringify({ success: false, error: "Missing executive id." }), {
+          status: 400,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      const updates: Record<string, any> = { updated_at: new Date().toISOString() };
+      if (body.name !== undefined) updates.name = String(body.name).trim();
+      if (body.phone !== undefined) updates.phone = String(body.phone).trim();
+      if (body.role !== undefined && ["admin", "editor", "user"].includes(String(body.role).toLowerCase())) {
+        updates.role = String(body.role).toLowerCase();
+      }
+      if (body.is_active !== undefined) updates.is_active = Boolean(body.is_active);
+      if (body.notifications_enabled !== undefined) updates.notifications_enabled = Boolean(body.notifications_enabled);
+
+      const { data: updatedExec, error: updateErr } = await supabase
+        .from("sales_executives")
+        .update(updates)
+        .eq("id", execId)
+        .select()
+        .single();
+
+      if (updateErr) {
+        return new Response(JSON.stringify({ success: false, error: updateErr.message }), {
+          status: 500,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      return new Response(JSON.stringify({
+        success: true,
+        message: "Sales executive updated successfully.",
+        executive: updatedExec,
+      }), {
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
+    // Action: Reset Sales Executive Password
+    if (action === "reset_sales_executive_password" || action === "reset_executive_password") {
+      const execId = body.id || body.executive_id;
+      const newPassword = String(body.password || body.new_password || "").trim();
+
+      if (!execId || !newPassword || newPassword.length < 6) {
+        return new Response(JSON.stringify({ success: false, error: "Executive ID and new password (min 6 chars) are required." }), {
+          status: 400,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      const msgUint8 = new TextEncoder().encode(newPassword);
+      const hashBuffer = await crypto.subtle.digest("SHA-256", msgUint8);
+      const hashArray = Array.from(new Uint8Array(hashBuffer));
+      const passwordHash = hashArray.map((b) => b.toString(16).padStart(2, "0")).join("");
+
+      const { data: updatedExec, error: resetErr } = await supabase
+        .from("sales_executives")
+        .update({
+          password_hash: passwordHash,
+          must_change_password: true,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", execId)
+        .select()
+        .single();
+
+      if (resetErr) {
+        return new Response(JSON.stringify({ success: false, error: resetErr.message }), {
+          status: 500,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      return new Response(JSON.stringify({
+        success: true,
+        message: `Password reset successfully for ${updatedExec.name}. User will be required to change it on next login.`,
+        executive: updatedExec,
+      }), {
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
+    // Action: Delete Sales Executive
+    if (action === "delete_sales_executive" || action === "remove_sales_executive") {
+      const execId = body.id || body.executive_id;
+      if (!execId) {
+        return new Response(JSON.stringify({ success: false, error: "Missing executive id." }), {
+          status: 400,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      const { error: delErr } = await supabase
+        .from("sales_executives")
+        .delete()
+        .eq("id", execId);
+
+      if (delErr) {
+        return new Response(JSON.stringify({ success: false, error: delErr.message }), {
+          status: 500,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      return new Response(JSON.stringify({
+        success: true,
+        message: "Sales executive removed permanently.",
+      }), {
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
+    // Action: Resend Sales Executive Invitation
+    if (action === "resend_sales_executive_invitation" || action === "resend_invitation") {
+      const execId = body.id || body.executive_id;
+      if (!execId) {
+        return new Response(JSON.stringify({ success: false, error: "Missing executive id." }), {
+          status: 400,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      const newToken = "inv_" + crypto.randomUUID().replace(/-/g, "");
+      const { data: updatedExec, error: resendErr } = await supabase
+        .from("sales_executives")
+        .update({
+          invitation_token: newToken,
+          invitation_sent_at: new Date().toISOString(),
+          invitation_status: "pending",
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", execId)
+        .select()
+        .single();
+
+      if (resendErr) {
+        return new Response(JSON.stringify({ success: false, error: resendErr.message }), {
+          status: 500,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      return new Response(JSON.stringify({
+        success: true,
+        message: `Invitation refreshed for ${updatedExec.name}.`,
+        executive: updatedExec,
+        invitation_token: newToken,
+      }), {
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
     // Action 0: Get Call History
     if (action === "get_call_history") {
       const targetPhone = body.phone_number || body.phone || body.mobile || body.mobile_number || queryPhone || headerPhone;
