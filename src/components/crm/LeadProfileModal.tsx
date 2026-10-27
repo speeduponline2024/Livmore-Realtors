@@ -2117,7 +2117,7 @@ export const LeadProfileModal: React.FC<LeadProfileModalProps> = ({
                         </span>
                       )}
                     </div>
-                    <audio controls className="w-full h-9 rounded-lg accent-emerald-500" preload="metadata">
+                    <audio controls className="w-full h-9 rounded-lg accent-emerald-500" preload="none">
                       <source src={audioSrc} type="audio/mpeg" />
                       Your browser does not support audio playback.
                     </audio>

@@ -265,9 +265,9 @@ export const CrmKanban: React.FC<CrmKanbanProps> = ({
           *,
           contact:contacts(*),
           stage:crm_stages(*),
-          notes:crm_notes(*),
-          tasks:crm_tasks(*),
-          call_logs:call_logs(*)
+          notes:crm_notes(id),
+          tasks:crm_tasks(id),
+          call_logs:call_logs(id)
         `).order('position', { ascending: true }).order('updated_at', { ascending: false }),
         supabase.from('conversations').select('contact_id, unread_count').gt('unread_count', 0),
       ]);
@@ -302,13 +302,13 @@ export const CrmKanban: React.FC<CrmKanbanProps> = ({
   useEffect(() => {
     fetchData();
 
-    // 2-second debounce batches bursts of rapid database updates into a single query
+    // 5-second debounce batches bursts of rapid database updates into a single query to reduce egress
     let debounceTimer: ReturnType<typeof setTimeout> | null = null;
     const debouncedFetchData = () => {
       if (debounceTimer) clearTimeout(debounceTimer);
       debounceTimer = setTimeout(() => {
         fetchData();
-      }, 2000);
+      }, 5000);
     };
 
     const leadsChannel = supabase

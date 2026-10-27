@@ -111,7 +111,7 @@ export const AnalyticsDashboardView: React.FC<AnalyticsDashboardViewProps> = ({
           .from('messages')
           .select('id, direction, created_at, message_type')
           .order('created_at', { ascending: false })
-          .limit(2000),
+          .limit(300),
       ]);
 
       if (leadsRes.data) setLeads(leadsRes.data as unknown as CrmLead[]);
@@ -132,16 +132,25 @@ export const AnalyticsDashboardView: React.FC<AnalyticsDashboardViewProps> = ({
   useEffect(() => {
     fetchDashboardData();
 
-    // Setup realtime listener for active changes
+    // Debounced realtime listener batches rapid changes into 10s intervals to save egress bandwidth
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+    const debouncedFetch = () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => {
+        fetchDashboardData(true);
+      }, 10000);
+    };
+
     const channel = supabase
       .channel('dashboard_analytics_feed')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'crm_leads' }, () => fetchDashboardData(true))
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'call_logs' }, () => fetchDashboardData(true))
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'conversations' }, () => fetchDashboardData(true))
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'crm_tasks' }, () => fetchDashboardData(true))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'crm_leads' }, debouncedFetch)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'call_logs' }, debouncedFetch)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'conversations' }, debouncedFetch)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'crm_tasks' }, debouncedFetch)
       .subscribe();
 
     return () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
       supabase.removeChannel(channel);
     };
   }, []);

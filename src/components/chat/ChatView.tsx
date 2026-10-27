@@ -904,7 +904,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                         {/* Video Player if available */}
                         {(msg.message_type === 'video' || msg.media_type?.startsWith('video/')) && msg.media_url && (
                           <div className="mb-2 overflow-hidden rounded-xl border border-slate-200 dark:border-slate-800 bg-black shadow-xs max-w-md">
-                            <video controls preload="metadata" src={msg.media_url} className="max-h-72 w-full rounded-xl" />
+                            <video controls preload="none" src={msg.media_url} className="max-h-72 w-full rounded-xl" />
                           </div>
                         )}
 
@@ -927,7 +927,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                                 <Download className="w-3.5 h-3.5" />
                               </a>
                             </div>
-                            <audio controls src={msg.media_url} className="w-full h-8" preload="metadata" />
+                            <audio controls src={msg.media_url} className="w-full h-8" preload="none" />
                           </div>
                         )}
 

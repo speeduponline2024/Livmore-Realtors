@@ -2326,7 +2326,7 @@ export const ElevenLabsView: React.FC<ElevenLabsViewProps> = ({ onOpenLead }) =>
 
                     {audioSrc ? (
                       <div className="pt-1">
-                        <audio controls className="w-full h-10 rounded-lg accent-emerald-500 bg-slate-800" preload="metadata">
+                        <audio controls className="w-full h-10 rounded-lg accent-emerald-500 bg-slate-800" preload="none">
                           <source src={audioSrc} type="audio/mpeg" />
                           Your browser does not support the audio element.
                         </audio>
