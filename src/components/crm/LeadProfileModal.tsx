@@ -26,7 +26,13 @@ import {
   Trash2,
 } from 'lucide-react';
 import { supabase, getAutomationApiUrl, callAutomationApi } from '@/lib/supabase';
-import { cn, formatPhoneNumber } from '@/lib/utils';
+import { 
+  cn, 
+  formatPhoneNumber, 
+  formatMessageDateDivider, 
+  formatFullDateTime, 
+  isSameCalendarDay 
+} from '@/lib/utils';
 import { getStageColorStyles } from '@/lib/stages';
 import { CustomSelect } from '@/components/ui/CustomSelect';
 import { DateTimePicker } from '@/components/ui/DateTimePicker';
@@ -1726,18 +1732,26 @@ export const LeadProfileModal: React.FC<LeadProfileModalProps> = ({
                   No chat messages for this contact yet.
                 </div>
               ) : (
-                leadMessages.map((msg) => {
+                leadMessages.map((msg, idx) => {
                   const isInbound = msg.direction === 'inbound';
                   const isTemplate = msg.message_type === 'template';
+                  const showDateDivider = idx === 0 || !isSameCalendarDay(leadMessages[idx - 1]?.created_at, msg.created_at);
 
                   return (
-                    <div
-                      key={msg.id}
-                      className={cn(
-                        "flex flex-col max-w-[85%] text-xs",
-                        isInbound ? "self-start items-start" : "self-end items-end ml-auto"
+                    <React.Fragment key={msg.id}>
+                      {showDateDivider && (
+                        <div className="flex justify-center my-2.5 select-none w-full">
+                          <span className="px-3 py-0.5 rounded-full text-[10px] font-semibold bg-muted/90 text-muted-foreground border border-border shadow-2xs backdrop-blur-xs">
+                            {formatMessageDateDivider(msg.created_at)}
+                          </span>
+                        </div>
                       )}
-                    >
+                      <div
+                        className={cn(
+                          "flex flex-col max-w-[85%] text-xs",
+                          isInbound ? "self-start items-start" : "self-end items-end ml-auto"
+                        )}
+                      >
                       <div
                         className={cn(
                           "px-3 py-2 rounded-2xl shadow-xs leading-relaxed break-words",
@@ -1874,7 +1888,10 @@ export const LeadProfileModal: React.FC<LeadProfileModalProps> = ({
 
                       {/* Time & Delivery Status */}
                       <div className="flex items-center space-x-1 text-[9px] text-muted-foreground mt-0.5 px-1">
-                        <span>
+                        <span
+                          title={formatFullDateTime(msg.created_at)}
+                          className="cursor-help"
+                        >
                           {new Date(msg.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                         </span>
 
@@ -1910,7 +1927,8 @@ export const LeadProfileModal: React.FC<LeadProfileModalProps> = ({
                         )}
                       </div>
                     </div>
-                  );
+                  </React.Fragment>
+                );
                 })
               )}
               <div ref={leadMessagesEndRef} />

@@ -3,26 +3,33 @@ import {
   MessageSquare, 
   ChevronRight, 
   ChevronLeft, 
-  ChevronUp,
-  ChevronDown,
+  ChevronUp, 
+  ChevronDown, 
   Search, 
-  Trash2,
-  SlidersHorizontal,
-  ArrowUpDown,
-  GripVertical,
-  X,
-  Calendar,
-  Sparkles,
-  Download,
-  Upload,
-  Archive,
-  ArchiveRestore,
-  ArrowRightLeft,
+  Trash2, 
+  SlidersHorizontal, 
+  ArrowUpDown, 
+  GripVertical, 
+  X, 
+  Calendar, 
+  Sparkles, 
+  Download, 
+  Upload, 
+  Archive, 
+  ArchiveRestore, 
+  ArrowRightLeft, 
   RefreshCw,
+  LayoutGrid,
+  List,
+  Eye,
+  FileText,
+  CheckSquare,
+  PhoneCall,
 } from 'lucide-react';
 import { supabase, getAutomationApiUrl, callAutomationApi } from '@/lib/supabase';
-import { cn, formatPhoneNumber } from '@/lib/utils';
+import { cn, formatPhoneNumber, formatFullDateTime, formatConversationTimestamp } from '@/lib/utils';
 import { getStageColorStyles } from '@/lib/stages';
+import { CustomSelect } from '@/components/ui/CustomSelect';
 import { LeadProfileModal } from '@/components/crm/LeadProfileModal';
 import { ConfirmationModal } from '@/components/ui/ConfirmationModal';
 import { ExportLeadsModal } from '@/components/crm/ExportLeadsModal';
@@ -31,6 +38,66 @@ import { useToast } from '@/context/ToastContext';
 import { canDeleteRecords, canEditRecords, type AuthUser } from '@/lib/auth';
 import type { CrmLead, CrmStage, Contact } from '@/types/database';
 import { getStoredUniversalKeys, DEFAULT_UNIVERSAL_VARIABLES } from '@/constants/leadVariables';
+
+export type LeadDateFilter = 'all' | 'today' | 'yesterday' | '2d' | '3d' | '6d' | '7d' | '14d' | '30d';
+
+export const LEAD_DATE_FILTER_OPTIONS: { label: string; value: LeadDateFilter; description?: string }[] = [
+  { label: 'All Dates', value: 'all', description: 'Show leads across all time' },
+  { label: 'Today', value: 'today', description: 'Created or updated today' },
+  { label: 'Yesterday', value: 'yesterday', description: 'Created or updated yesterday' },
+  { label: 'Last 2 Days', value: '2d', description: 'Past 48 hours' },
+  { label: 'Last 3 Days', value: '3d', description: 'Past 3 days' },
+  { label: 'Last 6 Days', value: '6d', description: 'Past 6 days' },
+  { label: 'Last 7 Days (1 Week)', value: '7d', description: 'Past 7 days' },
+  { label: 'Last 14 Days', value: '14d', description: 'Past 2 weeks' },
+  { label: 'Last 30 Days', value: '30d', description: 'Past 30 days' },
+];
+
+export function matchesLeadDateFilter(lead: CrmLead, filter: LeadDateFilter): boolean {
+  if (filter === 'all') return true;
+
+  const timestamps: number[] = [];
+  if (lead.created_at) {
+    const t = new Date(lead.created_at).getTime();
+    if (!isNaN(t)) timestamps.push(t);
+  }
+  if (lead.updated_at) {
+    const t = new Date(lead.updated_at).getTime();
+    if (!isNaN(t)) timestamps.push(t);
+  }
+
+  if (timestamps.length === 0) return false;
+
+  const now = new Date();
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const endOfToday = startOfToday + 24 * 60 * 60 * 1000 - 1;
+  const startOfYesterday = startOfToday - 24 * 60 * 60 * 1000;
+  const endOfYesterday = startOfToday - 1;
+
+  if (filter === 'today') {
+    return timestamps.some(t => t >= startOfToday && t <= endOfToday);
+  }
+  if (filter === 'yesterday') {
+    return timestamps.some(t => t >= startOfYesterday && t <= endOfYesterday);
+  }
+
+  const daysMap: Record<string, number> = {
+    '2d': 2,
+    '3d': 3,
+    '6d': 6,
+    '7d': 7,
+    '14d': 14,
+    '30d': 30,
+  };
+
+  const days = daysMap[filter];
+  if (days) {
+    const cutoff = endOfToday - days * 24 * 60 * 60 * 1000;
+    return timestamps.some(t => t >= cutoff && t <= endOfToday);
+  }
+
+  return true;
+}
 
 interface CrmKanbanProps {
   onOpenChat: (contactId: string) => void;
@@ -55,6 +122,8 @@ export const CrmKanban: React.FC<CrmKanbanProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [isLoading, setIsLoading] = useState(true);
   const [activeStageFilter, setActiveStageFilter] = useState<string | null>(null);
+  const [dateFilter, setDateFilter] = useState<LeadDateFilter>('all');
+  const [viewMode, setViewMode] = useState<'kanban' | 'list'>('kanban');
 
   // Lead Card Drag & Drop State
   const [draggedLead, setDraggedLead] = useState<CrmLead | null>(null);
@@ -783,9 +852,14 @@ export const CrmKanban: React.FC<CrmKanbanProps> = ({
     const title = l.title || '';
     const phone = l.contact?.phone_number || '';
     const name = l.contact?.name || '';
-    return title.toLowerCase().includes(searchQuery.toLowerCase()) ||
+    const matchesSearch =
+      title.toLowerCase().includes(searchQuery.toLowerCase()) ||
       phone.includes(searchQuery) ||
       name.toLowerCase().includes(searchQuery.toLowerCase());
+
+    if (!matchesSearch) return false;
+
+    return matchesLeadDateFilter(l, dateFilter);
   });
 
   return (
@@ -807,10 +881,27 @@ export const CrmKanban: React.FC<CrmKanbanProps> = ({
                 : 'Manage and move buyers through the Livmore Realtors sales pipeline.'}
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
             <div className="rounded-xl border border-border bg-card/60 px-3.5 py-1.5 text-xs text-muted-foreground tabular-nums shadow-xs font-sans">
               {filteredLeads.length} of {activeLeads.length} {showArchived ? 'archived' : 'active'} leads
             </div>
+
+            {/* Active Date Filter Indicator Badge with 1-Click Clear */}
+            {dateFilter !== 'all' && (
+              <div className="flex items-center gap-1.5 px-3 py-1 rounded-xl bg-primary/15 text-primary border border-primary/30 text-xs font-semibold shadow-xs animate-in fade-in">
+                <Calendar className="w-3.5 h-3.5" />
+                <span>{LEAD_DATE_FILTER_OPTIONS.find(o => o.value === dateFilter)?.label}</span>
+                <button
+                  type="button"
+                  onClick={() => setDateFilter('all')}
+                  className="ml-1 p-0.5 rounded-full hover:bg-primary/25 text-primary transition-colors cursor-pointer"
+                  title="Clear date filter"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            )}
+
             {showArchived && (
               <button
                 type="button"
@@ -826,9 +917,9 @@ export const CrmKanban: React.FC<CrmKanbanProps> = ({
       </div>
 
       {/* Action Bar & Stage Chips */}
-      <div className="px-6 py-2.5 border-b border-border bg-card/40 flex items-center justify-between gap-4 shrink-0 backdrop-blur-md">
+      <div className="relative z-30 px-6 py-2.5 border-b border-border bg-card/40 flex items-center justify-between gap-4 shrink-0 backdrop-blur-md">
         <div className="flex items-center space-x-2.5 shrink-0 flex-wrap">
-          <div className="relative w-56 lg:w-64">
+          <div className="relative w-52 lg:w-60">
             <Search className="absolute left-3 top-2.5 w-3.5 h-3.5 text-muted-foreground" />
             <input
               type="text"
@@ -853,6 +944,49 @@ export const CrmKanban: React.FC<CrmKanbanProps> = ({
                 <X className="w-3 h-3" />
               </button>
             )}
+          </div>
+
+          {/* Date Filter Dropdown with 9 Presets */}
+          <div className="w-44 lg:w-52 shrink-0">
+            <CustomSelect
+              value={dateFilter}
+              onChange={(val) => setDateFilter(val as LeadDateFilter)}
+              options={LEAD_DATE_FILTER_OPTIONS}
+              placeholder="Filter by date..."
+              menuWidth="w-56"
+            />
+          </div>
+
+          {/* Kanban Board vs List View Toggle */}
+          <div className="flex items-center rounded-xl border border-border bg-card/70 p-0.5 shrink-0 shadow-2xs">
+            <button
+              type="button"
+              onClick={() => setViewMode('kanban')}
+              className={cn(
+                "flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs transition-all cursor-pointer",
+                viewMode === 'kanban'
+                  ? "bg-primary text-primary-foreground shadow-xs font-semibold"
+                  : "text-muted-foreground hover:text-foreground"
+              )}
+              title="Kanban Board View"
+            >
+              <LayoutGrid className="w-3.5 h-3.5" />
+              <span>Board</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('list')}
+              className={cn(
+                "flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs transition-all cursor-pointer",
+                viewMode === 'list'
+                  ? "bg-primary text-primary-foreground shadow-xs font-semibold"
+                  : "text-muted-foreground hover:text-foreground"
+              )}
+              title="List Table View"
+            >
+              <List className="w-3.5 h-3.5" />
+              <span>List</span>
+            </button>
           </div>
 
           <button
@@ -1002,19 +1136,20 @@ export const CrmKanban: React.FC<CrmKanbanProps> = ({
         </div>
       </div>
 
-      {/* Kanban Pipeline Columns across full width (Click & Drag or Mouse Wheel anywhere to scroll horizontally) */}
-      <div
-        ref={boardScrollRef}
-        onMouseDown={(e) => handleMouseDownScroll(e, boardScrollRef.current)}
-        onMouseMove={handleMouseMoveScroll}
-        onMouseUp={handleMouseUpOrLeaveScroll}
-        onMouseLeave={handleMouseUpOrLeaveScroll}
-        onWheel={handleBoardWheel}
-        className={cn(
-          "flex-1 overflow-x-auto p-6 select-none",
-          isDraggingBoard ? "cursor-grabbing" : "cursor-grab"
-        )}
-      >
+      {/* Kanban Board or List View Container */}
+      {viewMode === 'kanban' ? (
+        <div
+          ref={boardScrollRef}
+          onMouseDown={(e) => handleMouseDownScroll(e, boardScrollRef.current)}
+          onMouseMove={handleMouseMoveScroll}
+          onMouseUp={handleMouseUpOrLeaveScroll}
+          onMouseLeave={handleMouseUpOrLeaveScroll}
+          onWheel={handleBoardWheel}
+          className={cn(
+            "relative z-0 flex-1 overflow-x-auto p-6 select-none",
+            isDraggingBoard ? "cursor-grabbing" : "cursor-grab"
+          )}
+        >
         {isLoading ? (
           <div className="flex items-center justify-center h-full text-slate-400 text-sm">
             Loading CRM pipeline...
@@ -1393,6 +1528,215 @@ export const CrmKanban: React.FC<CrmKanbanProps> = ({
           </div>
         )}
       </div>
+      ) : (
+        /* List View Container */
+        <div className="relative z-0 flex-1 overflow-y-auto p-6 select-text custom-scrollbar">
+          {isLoading ? (
+            <div className="flex items-center justify-center h-64 text-muted-foreground text-sm">
+              Loading CRM leads...
+            </div>
+          ) : filteredLeads.length === 0 ? (
+            <div className="flex flex-col items-center justify-center h-72 rounded-2xl border border-dashed border-border bg-card/30 p-8 text-center">
+              <Calendar className="w-10 h-10 text-muted-foreground/50 mb-3" />
+              <h3 className="text-base font-semibold text-foreground">No leads found</h3>
+              <p className="mt-1 text-xs text-muted-foreground max-w-sm">
+                No leads match your current date range ({LEAD_DATE_FILTER_OPTIONS.find(o => o.value === dateFilter)?.label}) or search query.
+              </p>
+              <div className="mt-4 flex items-center gap-2">
+                {dateFilter !== 'all' && (
+                  <button
+                    type="button"
+                    onClick={() => setDateFilter('all')}
+                    className="px-3 py-1.5 rounded-xl bg-primary text-primary-foreground text-xs font-semibold hover:bg-primary/90 transition-all cursor-pointer"
+                  >
+                    Reset Date Filter
+                  </button>
+                )}
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    className="px-3 py-1.5 rounded-xl border border-border bg-card hover:bg-accent text-foreground text-xs font-medium transition-all cursor-pointer"
+                  >
+                    Clear Search
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="rounded-2xl border border-border bg-card/50 overflow-hidden shadow-xs backdrop-blur-sm">
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="border-b border-border bg-muted/40 text-[11px] font-semibold text-muted-foreground uppercase tracking-wider">
+                    <tr>
+                      <th className="py-3 px-4">Lead / Contact</th>
+                      <th className="py-3 px-4">Stage</th>
+                      <th className="py-3 px-4">Interest / Title</th>
+                      <th className="py-3 px-4">Priority</th>
+                      <th className="py-3 px-4">Preferred Call Time</th>
+                      <th className="py-3 px-4">Activity</th>
+                      <th className="py-3 px-4">Created / Updated</th>
+                      <th className="py-3 px-4 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border/60">
+                    {filteredLeads.map((lead) => {
+                      const stage = stages.find(s => s.id === lead.stage_id);
+                      const stageStyle = stage ? getStageColorStyles(stage.slug, stage.color) : { dot: '#10b981', border: 'border-emerald-500/30', bg: 'bg-emerald-500/10', text: 'text-emerald-500' };
+                      const unreadCount = lead.contact_id ? unreadMap[lead.contact_id] || 0 : 0;
+                      const notesCount = lead.notes?.length || 0;
+                      const tasksCount = lead.tasks?.length || 0;
+                      const callLogsCount = lead.call_logs?.length || 0;
+
+                      return (
+                        <tr
+                          key={lead.id}
+                          onClick={() => setSelectedLead(lead)}
+                          className="hover:bg-accent/40 transition-colors cursor-pointer group"
+                        >
+                          {/* Lead / Contact */}
+                          <td className="py-3 px-4">
+                            <div className="font-semibold text-foreground group-hover:text-primary transition-colors flex items-center gap-2">
+                              <span>{lead.contact?.name || lead.title || 'Unnamed Lead'}</span>
+                              {unreadCount > 0 && (
+                                <span className="inline-flex items-center px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-primary text-primary-foreground animate-pulse">
+                                  {unreadCount} new
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[11px] text-muted-foreground mt-0.5 font-mono">
+                              {formatPhoneNumber(lead.contact?.phone_number || '')}
+                            </div>
+                          </td>
+
+                          {/* Stage */}
+                          <td className="py-3 px-4" onClick={(e) => e.stopPropagation()}>
+                            <div
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium border"
+                              style={{
+                                backgroundColor: `${stageStyle.dot}18`,
+                                borderColor: `${stageStyle.dot}40`,
+                                color: stageStyle.dot,
+                              }}
+                            >
+                              <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: stageStyle.dot }} />
+                              <span>{stage?.name || 'Unassigned'}</span>
+                            </div>
+                          </td>
+
+                          {/* Interest / Title */}
+                          <td className="py-3 px-4 max-w-[200px]">
+                            <span className="truncate block text-foreground font-medium" title={lead.title}>
+                              {lead.title || 'General Enquiry'}
+                            </span>
+                            {lead.custom_variables?.project && (
+                              <span className="text-[11px] text-primary truncate block mt-0.5">
+                                {String(lead.custom_variables.project)}
+                              </span>
+                            )}
+                          </td>
+
+                          {/* Priority */}
+                          <td className="py-3 px-4">
+                            <span className={cn(
+                              "inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-semibold uppercase tracking-wider",
+                              lead.priority === 'urgent' && "bg-rose-500/15 text-rose-500 border border-rose-500/30",
+                              lead.priority === 'high' && "bg-amber-500/15 text-amber-500 border border-amber-500/30",
+                              lead.priority === 'medium' && "bg-blue-500/15 text-blue-500 border border-blue-500/30",
+                              (!lead.priority || lead.priority === 'low') && "bg-muted text-muted-foreground"
+                            )}>
+                              {lead.priority || 'normal'}
+                            </span>
+                          </td>
+
+                          {/* Preferred Call Time */}
+                          <td className="py-3 px-4">
+                            {lead.preferred_call_time ? (
+                              <div className="flex items-center gap-1.5 text-foreground text-[11px]">
+                                <Calendar className="w-3.5 h-3.5 text-primary shrink-0" />
+                                <span>{new Date(lead.preferred_call_time).toLocaleString('en-US', {
+                                  month: 'short',
+                                  day: 'numeric',
+                                  hour: '2-digit',
+                                  minute: '2-digit',
+                                })}</span>
+                              </div>
+                            ) : (
+                              <span className="text-muted-foreground/60 text-[11px]">Not scheduled</span>
+                            )}
+                          </td>
+
+                          {/* Activity Counters */}
+                          <td className="py-3 px-4">
+                            <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
+                              <span title={`${notesCount} notes`} className="flex items-center gap-0.5">
+                                <FileText className="w-3 h-3 text-muted-foreground" />
+                                <span>{notesCount}</span>
+                              </span>
+                              <span title={`${tasksCount} tasks`} className="flex items-center gap-0.5">
+                                <CheckSquare className="w-3 h-3 text-muted-foreground" />
+                                <span>{tasksCount}</span>
+                              </span>
+                              <span title={`${callLogsCount} calls`} className="flex items-center gap-0.5">
+                                <PhoneCall className="w-3 h-3 text-muted-foreground" />
+                                <span>{callLogsCount}</span>
+                              </span>
+                            </div>
+                          </td>
+
+                          {/* Created / Updated */}
+                          <td className="py-3 px-4 text-muted-foreground text-[11px]">
+                            <span
+                              title={`Created: ${formatFullDateTime(lead.created_at)}\nUpdated: ${formatFullDateTime(lead.updated_at)}`}
+                              className="cursor-help"
+                            >
+                              {lead.updated_at ? formatConversationTimestamp(lead.updated_at) : '—'}
+                            </span>
+                          </td>
+
+                          {/* Actions */}
+                          <td className="py-3 px-4 text-right" onClick={(e) => e.stopPropagation()}>
+                            <div className="flex items-center justify-end gap-1.5">
+                              {lead.contact_id && (
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenChat(lead.contact_id!)}
+                                  className="p-1.5 rounded-lg bg-primary/10 hover:bg-primary/20 text-primary transition-all cursor-pointer"
+                                  title="Open WhatsApp Chat"
+                                >
+                                  <MessageSquare className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => setSelectedLead(lead)}
+                                className="p-1.5 rounded-lg hover:bg-accent text-muted-foreground hover:text-foreground transition-all cursor-pointer"
+                                title="Open Lead Profile"
+                              >
+                                <Eye className="w-3.5 h-3.5" />
+                              </button>
+                              {canDeleteRecords(currentUser) && (
+                                <button
+                                  type="button"
+                                  onClick={() => setLeadToDelete(lead)}
+                                  className="p-1.5 rounded-lg hover:bg-destructive/15 text-muted-foreground/60 hover:text-destructive transition-all cursor-pointer"
+                                  title="Delete Lead"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* LEAD PROFILE MODAL */}
       {selectedLead && (

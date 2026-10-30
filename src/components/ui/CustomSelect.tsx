@@ -131,7 +131,7 @@ export const CustomSelect: React.FC<CustomSelectProps> = ({
       {isOpen && (
         <div
           className={cn(
-            'absolute z-50 mt-1.5 glass-panel rounded-2xl shadow-2xl overflow-hidden p-1.5 animate-in fade-in zoom-in-95 duration-100 max-h-80 flex flex-col text-foreground border border-border',
+            'absolute z-50 mt-1.5 bg-popover text-popover-foreground rounded-2xl shadow-2xl overflow-hidden p-1.5 animate-in fade-in zoom-in-95 duration-100 max-h-80 flex flex-col border border-border',
             menuWidth || 'w-full min-w-[200px]',
             align === 'right' ? 'right-0' : 'left-0'
           )}

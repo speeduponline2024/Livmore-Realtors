@@ -25,7 +25,14 @@ import {
   Image as ImageIcon
 } from 'lucide-react';
 import { supabase, getAutomationApiUrl } from '@/lib/supabase';
-import { cn, formatPhoneNumber } from '@/lib/utils';
+import { 
+  cn, 
+  formatPhoneNumber, 
+  formatMessageDateDivider, 
+  formatConversationTimestamp, 
+  formatFullDateTime, 
+  isSameCalendarDay 
+} from '@/lib/utils';
 import { useToast } from '@/context/ToastContext';
 import { MediaPickerModal } from '@/components/media/MediaPickerModal';
 import type { MediaItem } from '@/components/media/MediaLibraryView';
@@ -636,9 +643,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       <h4 className="text-sm font-medium text-foreground truncate">
                         {contact?.name || formatPhoneNumber(contact?.phone_number || '')}
                       </h4>
-                      <span className="text-[11px] text-slate-400 shrink-0">
+                      <span 
+                        className="text-[11px] text-muted-foreground shrink-0 cursor-help"
+                        title={conv.last_message_at ? formatFullDateTime(conv.last_message_at) : undefined}
+                      >
                         {conv.last_message_at
-                          ? new Date(conv.last_message_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+                          ? formatConversationTimestamp(conv.last_message_at)
                           : ''}
                       </span>
                     </div>
@@ -840,15 +850,24 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   <p className="text-sm">No messages yet in this conversation.</p>
                 </div>
               ) : (
-                messages.map((msg) => {
+                messages.map((msg, idx) => {
                   const isInbound = msg.direction === 'inbound';
                   const isTemplate = msg.message_type === 'template';
+                  const showDateDivider = idx === 0 || !isSameCalendarDay(messages[idx - 1]?.created_at, msg.created_at);
 
                   return (
-                    <div
-                      key={msg.id}
-                      className={cn("flex flex-col", isInbound ? "items-start" : "items-end")}
-                    >
+                    <div key={msg.id} className="flex flex-col space-y-1">
+                      {showDateDivider && (
+                        <div className="flex justify-center my-3 select-none">
+                          <span className="px-3.5 py-1 rounded-full text-[11px] font-semibold bg-muted/90 text-muted-foreground border border-border shadow-xs backdrop-blur-sm">
+                            {formatMessageDateDivider(msg.created_at)}
+                          </span>
+                        </div>
+                      )}
+
+                      <div
+                        className={cn("flex flex-col", isInbound ? "items-start" : "items-end")}
+                      >
                       <div
                         className={cn(
                           "max-w-md px-4 py-2.5 rounded-2xl shadow-xs text-sm relative group",
@@ -1042,7 +1061,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
                               : "text-emerald-100"
                           )}
                         >
-                          <span>
+                          <span
+                            title={formatFullDateTime(msg.created_at)}
+                            className="cursor-help"
+                          >
                             {new Date(msg.created_at).toLocaleTimeString([], {
                               hour: '2-digit',
                               minute: '2-digit',
@@ -1079,6 +1101,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                               )}
                             </span>
                           )}
+                        </div>
                         </div>
                       </div>
                     </div>
