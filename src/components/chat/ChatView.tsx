@@ -35,6 +35,13 @@ import {
 } from '@/lib/utils';
 import { useToast } from '@/context/ToastContext';
 import { MediaPickerModal } from '@/components/media/MediaPickerModal';
+import { 
+  renderTemplateMessageBody, 
+  resolveConversationPreviewText, 
+  getLocalTemplates, 
+  syncTemplatesWithMeta, 
+  type StoredTemplate 
+} from '@/lib/templates';
 import type { MediaItem } from '@/components/media/MediaLibraryView';
 import type { Conversation, Message, Contact } from '@/types/database';
 
@@ -56,6 +63,22 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [convPage, setConvPage] = useState(0);
   const [hasMoreConvs, setHasMoreConvs] = useState(true);
   const [isLoadingMoreConvs, setIsLoadingMoreConvs] = useState(false);
+
+  // Template definitions cache for resolving full message text
+  const [templates, setTemplates] = useState<StoredTemplate[]>(() => getLocalTemplates());
+
+  useEffect(() => {
+    const cached = getLocalTemplates();
+    if (cached.length === 0) {
+      syncTemplatesWithMeta()
+        .then(fetched => {
+          if (fetched && fetched.length > 0) setTemplates(fetched);
+        })
+        .catch(() => {});
+    } else {
+      setTemplates(cached);
+    }
+  }, []);
 
   const [selectedConvId, setSelectedConvId] = useState<string | null>(null);
   const selectedConvIdRef = useRef<string | null>(null);
@@ -664,7 +687,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     </p>
 
                     <p className="text-xs text-slate-500 truncate mt-1">
-                      {conv.last_message_text || "No messages yet"}
+                      {resolveConversationPreviewText(conv.last_message_text, templates) || "No messages yet"}
                     </p>
 
                     {/* Window status & Agent Mode badges */}
@@ -1040,7 +1063,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
                             );
                           }
 
-                          return <p className="whitespace-pre-wrap leading-relaxed">{msg.body}</p>;
+                          const displayBody = isTemplate
+                            ? renderTemplateMessageBody(msg.body, msg.template_name, msg.template_data, templates)
+                            : msg.body;
+
+                          return <p className="whitespace-pre-wrap leading-relaxed">{displayBody}</p>;
                         })()}
 
                         {/* Delivery Failure Reason Banner */}

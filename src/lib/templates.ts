@@ -770,3 +770,130 @@ export function resolveVariableForLead(
   return { value: '', source: 'default', isFallback: false };
 }
 
+// Built-in approved template body fallbacks for instant offline/cold-cache rendering
+const BUILTIN_TEMPLATE_BODIES: Record<string, string> = {
+  welcome_new: "Hello {{1}}\nThank you for your interest in Krisala × Hiranandani Township, North Hinjewadi, Pune.\n\nI am Santosh, your Property Consultant. We received your enquiry and I am here to personally assist you with all the details about the project.\n\nLooking forward to connecting with you!",
+  welcome_new_2: "Hello\nThank you for your interest in Krisala × Hiranandani Township, North Hinjewadi, Pune.\n\nI am Santosh, your Property Consultant. We received your enquiry and I am here to personally assist you with all the details about the project. May I know your good name?\n\nLooking forward to connecting with you!",
+  welcome_final_u: "Hello\nThank you for your interest in Krisala × Hiranandani Township, North Hinjewadi, Pune.\n\nI am Santosh, your Property Consultant. We received your enquiry and I am here to personally assist you with all the details about the project.\n\nLooking forward to connecting with you!",
+  township_3d_walkthrough: "Hi {{1}} Ji,\nI wanted to share something that brochures and photos simply can't capture.\nThis is a 3D walkthrough of Krisala × Hiranandani Township — it'll give you a real sense of the open spaces, the community design, and how everyday life would feel inside the township.\nTake a minute to watch it, preferably with your family. 😊\nMost buyers tell me this is the moment they thought — \"I need to see this in person.\"\nWhenever you feel ready, I'd be happy to arrange a visit.",
+  township_3d_walkthrough_2nd: "Hi {{1}} Ji,\nI wanted to share something that brochures and photos simply can't capture.\nThis is a 3D walkthrough of Krisala × Hiranandani Township — it'll give you a real sense of the open spaces, the community design, and how everyday life would feel inside the township.\nTake a minute to watch it, preferably with your family. 😊\nMost buyers tell me this is the moment they thought — \"I need to see this in person.\"\nWhenever you feel ready, I'd be happy to arrange a visit.",
+  missed_call_followup2: "Hi {{1}},\nWe reached out today regarding your enquiry for Krisala × Hiranandani Township — and I completely understand that schedules don't always align.\nYour enquiry is still with us, and your preferred requirements haven't changed on our end.\nWhenever you have a free 10 minutes even in the evening , simply let us know and our Senior Property Consultant will call you at that exact time.\nNo follow-up pressure. Just a conversation when you're ready. 😊",
+  call_booking_confirmation2: "Hello {{1}} 👋\nThank you for sharing your requirements with me today.\nI've made a note of everything. Our Senior Property Consultant will personally connect with you at your preferred time to discuss the most suitable options based on your requirements.\n\n📞 Scheduled Call: {{2}}\nIf the timing changes, simply reply here and we'll adjust.\nWe look forward to speaking with you!\n\nWarm regards,\nSantosh S.",
+  site_visit_confirmation2: "Hello {{1}} 👋\nYour site visit to Krisala × Hiranandani Township, North Hinjewadi has been confirmed!\n\n📅 Date: {{2}}\n⏰ Time: {{3}}\n📍 Location: Krisala × Hiranandani Township, Hinjewadi Phase 3, Pune\n\nOur Senior Property Consultant will be there to welcome you and give you a comprehensive tour of the 105-acre masterplan, actual sample flats, and upcoming amenities.\n\nSee you soon!",
+  soft_site_visit_invite2: "Hi {{1}} Ji,\nChoosing a home is a big family decision, and no brochure or call can replace the feeling of actually walking the township.\nI'd love to invite you and your family for an exclusive preview visit to Krisala × Hiranandani Township in North Hinjewadi.\nWe can arrange a private tour of the 105-acre masterplan, sample units, and landscaped zones whenever it suits your schedule.\nWould this weekend or a weekday work better for you?",
+  township_lifestyle_story2: "Hello {{1}} Ji,\nBeyond square footage and floor plans, what truly defines Krisala × Hiranandani Township is the lifestyle it creates.\nWith 32+ lifestyle amenities, acres of dedicated green zones, international school within the campus, and seamless connectivity to Hinjewadi IT parks — it's designed so you spend less time commuting and more time living.\nTake a moment to explore the township experience.",
+  payment_plan_overview: "Hello {{1}} Ji,\nHere is the payment plan overview for Krisala × Hiranandani Township:\nFlexible builder subvention schemes and special festive payment milestones are currently available for {{2}} configurations.\nAll major banks (SBI, HDFC, ICICI, Axis) have approved project loans with simplified processing.\nWould you like me to share a customized cost sheet tailored to your preferred unit?",
+  nri_welcome_process: "Hello {{1}} Ji,\nThank you for your interest in Krisala × Hiranandani Township.\nSince you're currently based overseas, I want to make sure you have complete clarity on the buying process for NRI buyers:\n✅ RERA registered — fully transparent & legally protected\n✅ All major banks approved for NRI home loans\n✅ NRO/NRE account payments accepted\n✅ Power of Attorney can be arranged if needed\n✅ End-to-end documentation support provided\n✅ FEMA compliance fully handled\nWould you like to schedule a call at a time that's convenient for your timezone?",
+  busy_buyer_respect_time: "Hi {{1}} Ji,\nI know your schedule must be extremely busy, so I'll keep this brief.\nWe had noted your interest in Krisala × Hiranandani Township, North Hinjewadi.\nWhenever you find 5 minutes to spare, feel free to drop a reply or let us know a preferred time to connect. No pressure at all.",
+  zoyaa_density_privacy: "Hello {{1}} Ji,\nDiscover ultra-exclusive low-density living at Krisala × Hiranandani Township.\nThoughtfully designed layouts ensuring maximum privacy, panoramic forest views, and premium architectural finishes.\nLet me know if you would like unit floor plans and detailed pricing sent across."
+};
+
+/**
+ * Resolves the full human-readable template text for a message.
+ * Handles:
+ * 1. Messages that already have full text (returns as-is, stripping any "[Template: name]\n" prefix).
+ * 2. Messages whose body is "[Template: template_name]" by looking up the template body from availableTemplates, localStorage,
+ *    or BUILTIN_TEMPLATE_BODIES, and substituting the parameters from templateData (components or variables).
+ */
+export function renderTemplateMessageBody(
+  body?: string | null,
+  templateName?: string | null,
+  templateData?: any,
+  availableTemplates?: StoredTemplate[]
+): string {
+  const cleanBody = (body || '').trim();
+
+  // 1. If body already has full content following a "[Template: ...]\n" prefix
+  if (cleanBody.startsWith('[Template:')) {
+    const newlineIdx = cleanBody.indexOf('\n');
+    if (newlineIdx !== -1) {
+      const remaining = cleanBody.slice(newlineIdx + 1).trim();
+      if (remaining && !remaining.startsWith('[Template:')) {
+        return remaining;
+      }
+    }
+  } else if (cleanBody && !cleanBody.startsWith('[Template:')) {
+    // Already contains full message text
+    return cleanBody;
+  }
+
+  // 2. Extract template name
+  let tName = (templateName || '').trim();
+  if (!tName && cleanBody.startsWith('[Template:')) {
+    const match = cleanBody.match(/^\[Template:\s*([^\]]+)\]/i);
+    if (match?.[1]) {
+      tName = match[1].trim();
+    }
+  }
+
+  if (!tName) {
+    return cleanBody;
+  }
+
+  // 3. Find template body from availableTemplates, getLocalTemplates(), or BUILTIN_TEMPLATE_BODIES
+  let rawBodyText: string | null = null;
+
+  const tpls = (availableTemplates && availableTemplates.length > 0)
+    ? availableTemplates
+    : getLocalTemplates();
+
+  const matchedTpl = tpls.find(t => t.name.toLowerCase() === tName.toLowerCase());
+  if (matchedTpl?.body_text) {
+    rawBodyText = matchedTpl.body_text;
+  } else if (BUILTIN_TEMPLATE_BODIES[tName.toLowerCase()] || BUILTIN_TEMPLATE_BODIES[tName]) {
+    rawBodyText = BUILTIN_TEMPLATE_BODIES[tName.toLowerCase()] || BUILTIN_TEMPLATE_BODIES[tName];
+  }
+
+  if (rawBodyText) {
+    let resolved = rawBodyText;
+
+    // Substitute variables from templateData
+    const tData = templateData || {};
+    const vars = tData.variables || {};
+    const comps = Array.isArray(tData.components) ? tData.components : [];
+    const bodyComp = comps.find((c: any) => c.type?.toLowerCase() === 'body');
+    const params = Array.isArray(bodyComp?.parameters) ? bodyComp.parameters : [];
+
+    // Parameter substitution from components (Meta format)
+    if (params.length > 0) {
+      params.forEach((p: any, idx: number) => {
+        const val = p?.text ?? p?.parameter_name ?? '';
+        resolved = resolved.replace(new RegExp(`\\{\\{${idx + 1}\\}\\}`, 'g'), String(val));
+      });
+    }
+
+    // Parameter substitution from variables object
+    if (typeof vars === 'object' && vars !== null) {
+      Object.keys(vars).forEach(k => {
+        const val = vars[k];
+        if (val !== undefined && val !== null) {
+          resolved = resolved.replace(new RegExp(`\\{\\{${k}\\}\\}`, 'g'), String(val));
+        }
+      });
+    }
+
+    // Clean up any remaining unpopulated {{n}} placeholders
+    resolved = resolved.replace(/\{\{\d+\}\}/g, '').trim();
+    return resolved;
+  }
+
+  // Fallback: clean up ugly brackets if no template body found
+  return cleanBody || `[Template: ${tName}]`;
+}
+
+/**
+ * Resolves a preview text for sidebar conversations when the last message is a template
+ */
+export function resolveConversationPreviewText(
+  lastMessageText?: string | null,
+  availableTemplates?: StoredTemplate[]
+): string {
+  if (!lastMessageText) return '';
+  const trimmed = lastMessageText.trim();
+  if (!trimmed.startsWith('[Template:')) {
+    return trimmed;
+  }
+  return renderTemplateMessageBody(trimmed, null, null, availableTemplates);
+}
+
+

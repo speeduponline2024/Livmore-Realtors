@@ -50,7 +50,7 @@ import {
   buildUnifiedFollowupPayload,
   toggleLeadFollowupStatus
 } from '@/lib/followups';
-import { parseSiteVisitDateTime } from '@/lib/templates';
+import { parseSiteVisitDateTime, renderTemplateMessageBody } from '@/lib/templates';
 import { canDeleteRecords, canEditRecords, type AuthUser } from '@/lib/auth';
 import type { MediaItem } from '@/components/media/MediaLibraryView';
 import type { CrmLead, CrmStage, CrmTask, CrmNote, Message, Conversation, CallLog, Contact } from '@/types/database';
@@ -1871,7 +1871,11 @@ export const LeadProfileModal: React.FC<LeadProfileModalProps> = ({
                             );
                           }
 
-                          return <p className="whitespace-pre-wrap">{msg.body}</p>;
+                          const displayBody = isTemplate
+                            ? renderTemplateMessageBody(msg.body, msg.template_name, msg.template_data)
+                            : msg.body;
+
+                          return <p className="whitespace-pre-wrap">{displayBody}</p>;
                         })()}
 
                         {/* Delivery Failure Reason Banner */}

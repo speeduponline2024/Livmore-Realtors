@@ -2828,7 +2828,16 @@ Deno.serve(async (req: Request) => {
       const uniqueLangs = Array.from(new Set(candidateLangs));
 
       const now = new Date().toISOString();
-      const renderedBodyText = body.rendered_body || body.message || `[Template: ${template_name}]`;
+      let renderedBodyText = body.rendered_body || body.message;
+      if (!renderedBodyText) {
+        renderedBodyText = await resolveTemplateFullText(
+          metaSettings?.waba_id,
+          accessToken,
+          template_name,
+          rawVars || body.variables || null,
+          `[Template: ${template_name}]`
+        );
+      }
 
       // 1. Upsert Contact & Conversation so that both failed and sent messages appear in chat
       const { data: contact } = await supabase
@@ -4287,13 +4296,25 @@ Deno.serve(async (req: Request) => {
               .eq("contact_id", contact.id)
               .maybeSingle();
 
+            let fullTemplateText = `[Template: ${template_name}]`;
+            if (isSuccess) {
+              fullTemplateText = await resolveTemplateFullText(
+                metaSettings?.waba_id,
+                accessToken,
+                template_name,
+                rawVars || null,
+                `[Template: ${template_name}]`
+              );
+            }
+            const cleanFinalText = isSuccess ? fullTemplateText : `⚠️ [Failed: ${template_name}]`;
+
             const nowIso = new Date().toISOString();
             if (existingConv) {
               convId = existingConv.id;
               await supabase
                 .from("conversations")
                 .update({
-                  last_message_text: isSuccess ? `[Template: ${template_name}]` : `⚠️ [Failed: ${template_name}]`,
+                  last_message_text: cleanFinalText,
                   last_message_at: nowIso,
                   updated_at: nowIso,
                 })
@@ -4303,7 +4324,7 @@ Deno.serve(async (req: Request) => {
                 .from("conversations")
                 .insert({
                   contact_id: contact.id,
-                  last_message_text: isSuccess ? `[Template: ${template_name}]` : `⚠️ [Failed: ${template_name}]`,
+                  last_message_text: cleanFinalText,
                   last_message_at: nowIso,
                   status: "open",
                 })
@@ -4313,24 +4334,13 @@ Deno.serve(async (req: Request) => {
             }
 
             if (convId) {
-              let fullTemplateText = `[Template: ${template_name}]`;
-              if (isSuccess) {
-                fullTemplateText = await resolveTemplateFullText(
-                  metaSettings?.waba_id,
-                  accessToken,
-                  template_name,
-                  rawVars || null,
-                  `[Template: ${template_name}]`
-                );
-              }
-
               await supabase.from("messages").insert({
                 conversation_id: convId,
                 contact_id: contact.id,
                 direction: "outbound",
                 message_type: "template",
                 template_name: template_name,
-                body: isSuccess ? `[Template: ${template_name}]\n${fullTemplateText}` : `[Template: ${template_name}]`,
+                body: cleanFinalText,
                 template_data: {
                   template_name,
                   language_code: executionResult.matched_language || preferredLang,
@@ -5078,6 +5088,13 @@ Deno.serve(async (req: Request) => {
                 templateSent = true;
                 const metaMsgId = metaData.messages?.[0]?.id;
                 const nowIso = new Date().toISOString();
+                const fullTplText = await resolveTemplateFullText(
+                  metaSettings?.waba_id,
+                  accessToken,
+                  templateName,
+                  resolvedVars || rawVariables || null,
+                  `[Template: ${templateName}]`
+                );
 
                 const { data: conv } = await supabase
                   .from("conversations")
@@ -5091,7 +5108,7 @@ Deno.serve(async (req: Request) => {
                     .from("conversations")
                     .insert({
                       contact_id: contact.id,
-                      last_message_text: `[Template: ${templateName}]`,
+                      last_message_text: fullTplText,
                       status: "open",
                       last_message_at: nowIso,
                     })
@@ -5102,7 +5119,7 @@ Deno.serve(async (req: Request) => {
                   await supabase
                     .from("conversations")
                     .update({
-                      last_message_text: `[Template: ${templateName}]`,
+                      last_message_text: fullTplText,
                       last_message_at: nowIso,
                     })
                     .eq("id", activeConvId);
@@ -5116,11 +5133,12 @@ Deno.serve(async (req: Request) => {
                     direction: "outbound",
                     sender_type: "agent",
                     message_type: "template",
-                    body: `[Template: ${templateName}]`,
+                    body: fullTplText,
                     template_name: templateName,
                     template_data: {
                       language: matchedLang,
                       components: resolvedComponents,
+                      variables: resolvedVars || rawVariables || null,
                     },
                     status: "sent",
                   });
