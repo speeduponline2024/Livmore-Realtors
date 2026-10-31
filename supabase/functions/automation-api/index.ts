@@ -406,8 +406,74 @@ Deno.serve(async (req: Request) => {
     return null;
   }
 
+  // Pre-approved templates known to have zero body variables
+  const ZERO_VARIABLE_TEMPLATES = new Set(["welcome_final_u", "welcome_new_2"]);
+
+  // Built-in approved template body fallbacks for instant offline/cold-cache rendering
+  const BUILTIN_TEMPLATE_BODIES: Record<string, string> = {
+    welcome_new: "Hello {{1}}\nThank you for your interest in Krisala × Hiranandani Township, North Hinjewadi, Pune.\n\nI am Santosh, your Property Consultant. We received your enquiry and I am here to personally assist you with all the details about the project.\n\nLooking forward to connecting with you!",
+    welcome_new_2: "Hello\nThank you for your interest in Krisala × Hiranandani Township, North Hinjewadi, Pune.\n\nI am Santosh, your Property Consultant. We received your enquiry and I am here to personally assist you with all the details about the project. May I know your good name?\n\nLooking forward to connecting with you!",
+    welcome_final_u: "Hello\nThank you for your interest in Krisala × Hiranandani Township, North Hinjewadi, Pune.\n\nI am Santosh, your Property Consultant. We received your enquiry and I am here to personally assist you with all the details about the project.\n\nLooking forward to connecting with you!",
+    township_3d_walkthrough: "Hi {{1}} Ji,\nI wanted to share something that brochures and photos simply can't capture.\nThis is a 3D walkthrough of Krisala × Hiranandani Township — it'll give you a real sense of the open spaces, the community design, and how everyday life would feel inside the township.\nTake a minute to watch it, preferably with your family. 😊\nMost buyers tell me this is the moment they thought — \"I need to see this in person.\"\nWhenever you feel ready, I'd be happy to arrange a visit.",
+    township_3d_walkthrough_2nd: "Hi {{1}} Ji,\nI wanted to share something that brochures and photos simply can't capture.\nThis is a 3D walkthrough of Krisala × Hiranandani Township — it'll give you a real sense of the open spaces, the community design, and how everyday life would feel inside the township.\nTake a minute to watch it, preferably with your family. 😊\nMost buyers tell me this is the moment they thought — \"I need to see this in person.\"\nWhenever you feel ready, I'd be happy to arrange a visit.",
+    missed_call_followup2: "Hi {{1}},\nWe reached out today regarding your enquiry for Krisala × Hiranandani Township — and I completely understand that schedules don't always align.\nYour enquiry is still with us, and your preferred requirements haven't changed on our end.\nWhenever you have a free 10 minutes even in the evening , simply let us know and our Senior Property Consultant will call you at that exact time.\nNo follow-up pressure. Just a conversation when you're ready. 😊",
+    call_booking_confirmation2: "Hello {{1}} 👋\nThank you for sharing your requirements with me today.\nI've made a note of everything. Our Senior Property Consultant will personally connect with you at your preferred time to discuss the most suitable options based on your requirements.\n\n📞 Scheduled Call: {{2}}\nIf the timing changes, simply reply here and we'll adjust.\nWe look forward to speaking with you!\n\nWarm regards,\nSantosh S.",
+    site_visit_confirmation2: "Hello {{1}} 👋\nYour site visit to Krisala × Hiranandani Township, North Hinjewadi has been confirmed!\n\n📅 Date: {{2}}\n⏰ Time: {{3}}\n📍 Location: Krisala × Hiranandani Township, Hinjewadi Phase 3, Pune\n\nOur Senior Property Consultant will be there to welcome you and give you a comprehensive tour of the 105-acre masterplan, actual sample flats, and upcoming amenities.\n\nSee you soon!",
+    soft_site_visit_invite2: "Hi {{1}} Ji,\nChoosing a home is a big family decision, and no brochure or call can replace the feeling of actually walking the township.\nI'd love to invite you and your family for an exclusive preview visit to Krisala × Hiranandani Township in North Hinjewadi.\nWe can arrange a private tour of the 105-acre masterplan, sample units, and landscaped zones whenever it suits your schedule.\nWould this weekend or a weekday work better for you?",
+    township_lifestyle_story2: "Hello {{1}} Ji,\nBeyond square footage and floor plans, what truly defines Krisala × Hiranandani Township is the lifestyle it creates.\nWith 32+ lifestyle amenities, acres of dedicated green zones, international school within the campus, and seamless connectivity to Hinjewadi IT parks — it's designed so you spend less time commuting and more time living.\nTake a moment to explore the township experience.",
+    payment_plan_overview: "Hello {{1}} Ji,\nHere is the payment plan overview for Krisala × Hiranandani Township:\nFlexible builder subvention schemes and special festive payment milestones are currently available for {{2}} configurations.\nAll major banks (SBI, HDFC, ICICI, Axis) have approved project loans with simplified processing.\nWould you like me to share a customized cost sheet tailored to your preferred unit?",
+    nri_welcome_process: "Hello {{1}} Ji,\nThank you for your interest in Krisala × Hiranandani Township.\nSince you're currently based overseas, I want to make sure you have complete clarity on the buying process for NRI buyers:\n✅ RERA registered — fully transparent & legally protected\n✅ All major banks approved for NRI home loans\n✅ NRO/NRE account payments accepted\n✅ Power of Attorney can be arranged if needed\n✅ End-to-end documentation support provided\n✅ FEMA compliance fully handled\nWould you like to schedule a call at a time that's convenient for your timezone?",
+    busy_buyer_respect_time: "Hi {{1}} Ji,\nI know your schedule must be extremely busy, so I'll keep this brief.\nWe had noted your interest in Krisala × Hiranandani Township, North Hinjewadi.\nWhenever you find 5 minutes to spare, feel free to drop a reply or let us know a preferred time to connect. No pressure at all.",
+    zoyaa_density_privacy: "Hello {{1}} Ji,\nDiscover ultra-exclusive low-density living at Krisala × Hiranandani Township.\nThoughtfully designed layouts ensuring maximum privacy, panoramic forest views, and premium architectural finishes.\nLet me know if you would like unit floor plans and detailed pricing sent across."
+  };
+
   // Helper: Cache for Meta template body texts
   const templateBodyCache: Record<string, string> = {};
+
+  // Helper: Determine expected body variable count for a Meta template
+  async function getTemplateExpectedVarCount(
+    wabaId: string | null | undefined,
+    accessToken: string | null | undefined,
+    templateName: string,
+    explicitHint?: number | null
+  ): Promise<number | null> {
+    if (explicitHint !== undefined && explicitHint !== null && !isNaN(explicitHint)) {
+      return explicitHint;
+    }
+    if (!templateName) return null;
+    const lower = templateName.toLowerCase().trim();
+    if (ZERO_VARIABLE_TEMPLATES.has(lower)) {
+      return 0;
+    }
+
+    let templateBody: string | null = templateBodyCache[templateName] || BUILTIN_TEMPLATE_BODIES[lower] || BUILTIN_TEMPLATE_BODIES[templateName] || null;
+
+    if (!templateBody && wabaId && accessToken) {
+      try {
+        const url = `https://graph.facebook.com/v21.0/${wabaId}/message_templates?name=${encodeURIComponent(templateName)}`;
+        const res = await fetch(url, { headers: { Authorization: `Bearer ${accessToken}` } });
+        if (res.ok) {
+          const data = await res.json();
+          const tpl = data.data?.[0];
+          const bodyComp = tpl?.components?.find((c: any) => c.type === "BODY");
+          if (bodyComp?.text !== undefined) {
+            templateBody = bodyComp.text;
+            templateBodyCache[templateName] = bodyComp.text;
+          }
+        }
+      } catch (e) {
+        console.error(`[getTemplateExpectedVarCount] Error fetching template body for ${templateName}:`, e);
+      }
+    }
+
+    if (templateBody !== null && templateBody !== undefined) {
+      const matches = templateBody.match(/\{\{(\d+)\}\}/g) || [];
+      const uniqueIndices = new Set(matches.map((m: string) => m.replace(/\D/g, "")));
+      return uniqueIndices.size;
+    }
+
+    return null;
+  }
 
   // Helper: Fetch and resolve full template body with variable substitutions
   async function resolveTemplateFullText(
@@ -418,7 +484,8 @@ Deno.serve(async (req: Request) => {
     fallbackText?: string
   ): Promise<string> {
     if (!templateName) return fallbackText || "";
-    let templateBody: string | null = templateBodyCache[templateName] || null;
+    const lower = templateName.toLowerCase().trim();
+    let templateBody: string | null = templateBodyCache[templateName] || BUILTIN_TEMPLATE_BODIES[lower] || BUILTIN_TEMPLATE_BODIES[templateName] || null;
 
     if (!templateBody && wabaId && accessToken) {
       try {
@@ -2682,8 +2749,18 @@ Deno.serve(async (req: Request) => {
           return "-";
         };
 
-        // If caller didn't pass explicit variables, auto-resolve from lead & template_mappings
-        if (!rawVars || (typeof rawVars === "object" && Object.keys(rawVars).length === 0)) {
+        // Check expected variable count from Meta or built-in dictionary
+        const expectedVarCount = await getTemplateExpectedVarCount(
+          metaSettings?.waba_id,
+          accessToken,
+          template_name,
+          typeof body.expected_variables_count === "number" ? body.expected_variables_count : null
+        );
+
+        // If template has 0 variables according to Meta, rawVars must be empty
+        if (expectedVarCount === 0) {
+          rawVars = {};
+        } else if (!rawVars || (typeof rawVars === "object" && Object.keys(rawVars).length === 0)) {
           const last10 = cleanPhone.slice(-10);
           const { data: contactData } = await supabase
             .from("contacts")
@@ -2725,7 +2802,9 @@ Deno.serve(async (req: Request) => {
 
         const paramList: Array<{ type: string; text: string }> = [];
 
-        if (Array.isArray(rawVars)) {
+        if (expectedVarCount === 0) {
+          // Explicitly 0 variables expected by Meta: paramList remains empty
+        } else if (Array.isArray(rawVars)) {
           rawVars.forEach((val, idx) => {
             let textVal = String(val ?? "").trim();
             const slotKey = String(idx + 1);
@@ -2764,7 +2843,17 @@ Deno.serve(async (req: Request) => {
           });
         }
 
-        if (paramList.length > 0) {
+        if (expectedVarCount === 0) {
+          // Zero-variable template: Never push body component
+        } else if (paramList.length > 0) {
+          if (expectedVarCount !== null && expectedVarCount > 0) {
+            while (paramList.length < expectedVarCount) {
+              paramList.push({ type: "text", text: "-" });
+            }
+            if (paramList.length > expectedVarCount) {
+              paramList.length = expectedVarCount;
+            }
+          }
           resolvedComponents.push({
             type: "body",
             parameters: paramList,
@@ -2791,6 +2880,17 @@ Deno.serve(async (req: Request) => {
             });
           }
         }
+      }
+
+      // Enforce zero-variable rule: Remove any body component if expectedVarCount is 0
+      const expectedVarCountGlobal = await getTemplateExpectedVarCount(
+        metaSettings?.waba_id,
+        accessToken,
+        template_name,
+        typeof body.expected_variables_count === "number" ? body.expected_variables_count : null
+      );
+      if (expectedVarCountGlobal === 0) {
+        resolvedComponents = resolvedComponents.filter((c: any) => c.type?.toLowerCase() !== "body");
       }
 
       // Attach button parameters if provided (e.g. quick reply payload, dynamic url, coupon code)
@@ -2823,8 +2923,8 @@ Deno.serve(async (req: Request) => {
         });
       }
 
-      const preferredLang = language_code || body.language || tplMapping?.language || "en";
-      const candidateLangs = [preferredLang, "en", "en_IN", "en_US"];
+      const preferredLang = language_code || body.language || tplMapping?.language || (template_name === "welcome_final_u" ? "en_IN" : "en");
+      const candidateLangs = [preferredLang, "en_IN", "en", "en_US"];
       const uniqueLangs = Array.from(new Set(candidateLangs));
 
       const now = new Date().toISOString();
@@ -4100,6 +4200,13 @@ Deno.serve(async (req: Request) => {
             // 4. Resolve Body Parameters
             let rawVars = body.variables || body.params || body.parameters || null;
 
+            const expectedVarCount = await getTemplateExpectedVarCount(
+              metaSettings?.waba_id,
+              accessToken,
+              template_name,
+              typeof body.expected_variables_count === "number" ? body.expected_variables_count : null
+            );
+
             const isBlankVal = (val: unknown): boolean => {
               if (val === null || val === undefined) return true;
               const str = String(val).trim();
@@ -4107,7 +4214,9 @@ Deno.serve(async (req: Request) => {
               return ["n/a", "none", "null", "undefined", "not specified", "-", "nil"].includes(str.toLowerCase());
             };
 
-            if (!rawVars || (typeof rawVars === "object" && Object.keys(rawVars).length === 0)) {
+            if (expectedVarCount === 0) {
+              rawVars = {};
+            } else if (!rawVars || (typeof rawVars === "object" && Object.keys(rawVars).length === 0)) {
               const autoResolved: Record<string, string> = {};
               if (tplMapping?.variable_mappings && Object.keys(tplMapping.variable_mappings).length > 0) {
                 const mappingObj = tplMapping.variable_mappings;
@@ -4219,15 +4328,25 @@ Deno.serve(async (req: Request) => {
               });
             }
 
-            if (paramList.length > 0) {
+            if (expectedVarCount === 0) {
+              // Zero-variable template: Never push body component
+            } else if (paramList.length > 0) {
+              if (expectedVarCount !== null && expectedVarCount > 0) {
+                while (paramList.length < expectedVarCount) {
+                  paramList.push({ type: "text", text: "-" });
+                }
+                if (paramList.length > expectedVarCount) {
+                  paramList.length = expectedVarCount;
+                }
+              }
               components.push({
                 type: "body",
                 parameters: paramList,
               });
             }
 
-            const preferredLang = body.language_code || tplMapping?.language || "en";
-            const candidateLangs = [preferredLang, "en", "en_IN", "en_US"];
+            const preferredLang = body.language_code || tplMapping?.language || (template_name === "welcome_final_u" ? "en_IN" : "en");
+            const candidateLangs = [preferredLang, "en_IN", "en", "en_US"];
             const uniqueLangs = Array.from(new Set(candidateLangs));
 
             let metaRes: any = null;
@@ -4949,6 +5068,13 @@ Deno.serve(async (req: Request) => {
               }
 
               // 6. Dynamic Template Variable Resolution & Verification
+              const expectedVarCount = await getTemplateExpectedVarCount(
+                metaSettings?.waba_id,
+                accessToken,
+                templateName,
+                typeof body.expected_variables_count === "number" ? body.expected_variables_count : null
+              );
+
               const explicitTplVars = (typeof body.template_variables === "object" && body.template_variables !== null)
                 ? body.template_variables
                 : (typeof body.variables === "object" && body.variables !== null)
@@ -4962,7 +5088,9 @@ Deno.serve(async (req: Request) => {
               const resolvedFirstName = nameComp.firstName || (resolvedFullName ? resolvedFullName.split(/\s+/)[0] : "Customer");
               const resolvedLastName = nameComp.lastName || (resolvedFullName && resolvedFullName.split(/\s+/).length > 1 ? resolvedFullName.split(/\s+/).slice(1).join(" ") : "");
 
-              if (tplMapping?.variable_mappings && Object.keys(tplMapping.variable_mappings).length > 0) {
+              if (expectedVarCount === 0) {
+                templateVars = {};
+              } else if (tplMapping?.variable_mappings && Object.keys(tplMapping.variable_mappings).length > 0) {
                 const mappingObj = tplMapping.variable_mappings;
                 const fallbackObj = tplMapping.fallback_values || {};
                 const keys = Object.keys(mappingObj).sort((a: string, b: string) => parseInt(a, 10) - parseInt(b, 10));
@@ -5041,7 +5169,17 @@ Deno.serve(async (req: Request) => {
                 keys.forEach((k) => paramList.push({ type: "text", text: String(templateVars[k] || "-") }));
               }
 
-              if (paramList.length > 0) {
+              if (expectedVarCount === 0) {
+                // Zero-variable template: Never push body component
+              } else if (paramList.length > 0) {
+                if (expectedVarCount !== null && expectedVarCount > 0) {
+                  while (paramList.length < expectedVarCount) {
+                    paramList.push({ type: "text", text: "-" });
+                  }
+                  if (paramList.length > expectedVarCount) {
+                    paramList.length = expectedVarCount;
+                  }
+                }
                 resolvedComponents.push({
                   type: "body",
                   parameters: paramList,
@@ -5050,8 +5188,8 @@ Deno.serve(async (req: Request) => {
 
               console.log(`[ingest_lead] Template '${templateName}' dispatching to ${cleanPhone} with parameters:`, JSON.stringify(paramList));
 
-              const preferredLang = body.language_code || body.language || tplMapping?.language || "en";
-              const candidateLangs = [preferredLang, "en", "en_IN", "en_US"];
+              const preferredLang = body.language_code || body.language || tplMapping?.language || (templateName === "welcome_final_u" ? "en_IN" : "en");
+              const candidateLangs = [preferredLang, "en_IN", "en", "en_US"];
               const uniqueLangs = Array.from(new Set(candidateLangs));
 
               let metaRes: any = null;

@@ -224,6 +224,13 @@ export const TemplateModal: React.FC<TemplateModalProps> = ({
       finalVariables[key] = val;
     });
 
+    const varMatches = (currentTemplate.body_text || '').match(/\{\{(\d+)\}\}/g) || [];
+    const varIds = Array.from(new Set([
+      ...(currentTemplate.variables || []).map(v => v.id),
+      ...varMatches.map((m: string) => m.replace(/\D/g, ''))
+    ])).filter(Boolean);
+    const expectedVarCount = varIds.length;
+
     try {
       const res = await fetch(getAutomationApiUrl(), {
         method: 'POST',
@@ -236,7 +243,8 @@ export const TemplateModal: React.FC<TemplateModalProps> = ({
           action: 'send_template',
           phone_number: contact.phone_number,
           template_name: currentTemplate.name,
-          language_code: currentTemplate.language || 'en_US',
+          language_code: currentTemplate.language || (currentTemplate.name === 'welcome_final_u' ? 'en_IN' : 'en_US'),
+          expected_variables_count: expectedVarCount,
           variables: finalVariables,
           rendered_body: renderedBody,
           header_type: currentTemplate.header_type,
