@@ -28,6 +28,7 @@ import {
   getLocalTemplateMappings,
   isValidHttpUrl,
   resolveVariableForLead,
+  dispatchWhatsAppTemplateMessage,
   type StoredTemplate,
   type TemplateMappingRecord 
 } from '@/lib/templates';
@@ -224,38 +225,18 @@ export const TemplateModal: React.FC<TemplateModalProps> = ({
       finalVariables[key] = val;
     });
 
-    const varMatches = (currentTemplate.body_text || '').match(/\{\{(\d+)\}\}/g) || [];
-    const varIds = Array.from(new Set([
-      ...(currentTemplate.variables || []).map(v => v.id),
-      ...varMatches.map((m: string) => m.replace(/\D/g, ''))
-    ])).filter(Boolean);
-    const expectedVarCount = varIds.length;
-
     try {
-      const res = await fetch(getAutomationApiUrl(), {
-        method: 'POST',
-        headers: { 
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${import.meta.env.VITE_SUPABASE_ANON_KEY}`,
-          'x-api-key': 'liv_sec_53227e83b0416803263b1e1f645c302b',
-        },
-        body: JSON.stringify({
-          action: 'send_template',
-          phone_number: contact.phone_number,
-          template_name: currentTemplate.name,
-          language_code: currentTemplate.language || (currentTemplate.name === 'welcome_final_u' ? 'en_IN' : 'en_US'),
-          expected_variables_count: expectedVarCount,
-          variables: finalVariables,
-          rendered_body: renderedBody,
-          header_type: currentTemplate.header_type,
-          header_media_url: activeMediaUrl,
-          header_filename: activeFilename,
-        }),
+      const result = await dispatchWhatsAppTemplateMessage({
+        contact,
+        template: currentTemplate,
+        variables: finalVariables,
+        renderedBody,
+        headerMediaUrl: activeMediaUrl,
+        headerFilename: activeFilename,
       });
 
-      const resData = await res.json();
-      if (!res.ok || !resData.success) {
-        setErrorMessage(resData.error || 'Failed to dispatch template via Meta API.');
+      if (!result.success) {
+        setErrorMessage(result.error || 'Failed to dispatch template via Meta API.');
         onSuccess(); // Refresh messages so the recorded failed message bubble immediately appears in live chat
       } else {
         onSuccess();

@@ -896,4 +896,252 @@ export function resolveConversationPreviewText(
   return renderTemplateMessageBody(trimmed, null, null, availableTemplates);
 }
 
+export interface DispatchTemplateOptions {
+  contact: {
+    id: string;
+    phone_number: string;
+    name?: string | null;
+  };
+  template: StoredTemplate;
+  variables?: Record<string, string>;
+  renderedBody?: string;
+  headerMediaUrl?: string | null;
+  headerFilename?: string | null;
+}
+
+export interface DispatchTemplateResult {
+  success: boolean;
+  messageId?: string;
+  metaMessageId?: string;
+  error?: string;
+}
+
+/**
+ * Dispatches an approved WhatsApp Template directly to Meta Cloud API and records the message in Supabase.
+ * Enforces zero-variable template handling (omits body component) to prevent Meta Error 132000.
+ */
+export async function dispatchWhatsAppTemplateMessage(
+  options: DispatchTemplateOptions
+): Promise<DispatchTemplateResult> {
+  const cleanPhone = options.contact.phone_number.replace(/\D/g, '');
+  if (!cleanPhone) {
+    return { success: false, error: 'Recipient phone number is invalid.' };
+  }
+
+  // 1. Fetch Meta credentials from database
+  const { data: metaSettings } = await supabase
+    .from('meta_settings')
+    .select('*')
+    .limit(1)
+    .maybeSingle();
+
+  if (!metaSettings?.phone_number_id || !metaSettings?.access_token) {
+    return { success: false, error: 'Meta WhatsApp credentials are not configured in Settings.' };
+  }
+
+  // 2. Count expected variables in body
+  const varMatches = (options.template.body_text || '').match(/\{\{(\d+)\}\}/g) || [];
+  const varIds = Array.from(new Set([
+    ...(options.template.variables || []).map(v => v.id),
+    ...varMatches.map((m: string) => m.replace(/\D/g, ''))
+  ])).filter(Boolean);
+  const expectedVarCount = varIds.length;
+
+  // 3. Construct Meta Components
+  const componentsPayload: Array<Record<string, unknown>> = [];
+
+  // Header Component (Image, Video, Document)
+  if (options.headerMediaUrl && (options.template.header_type === 'IMAGE' || options.template.header_type === 'DOCUMENT' || options.template.header_type === 'VIDEO')) {
+    if (options.template.header_type === 'IMAGE') {
+      componentsPayload.push({
+        type: 'header',
+        parameters: [{ type: 'image', image: { link: options.headerMediaUrl } }]
+      });
+    } else if (options.template.header_type === 'DOCUMENT') {
+      componentsPayload.push({
+        type: 'header',
+        parameters: [{ type: 'document', document: { link: options.headerMediaUrl, filename: options.headerFilename || 'Document.pdf' } }]
+      });
+    } else if (options.template.header_type === 'VIDEO') {
+      componentsPayload.push({
+        type: 'header',
+        parameters: [{ type: 'video', video: { link: options.headerMediaUrl } }]
+      });
+    }
+  }
+
+  // Body Component: Only attach if template expects 1 or more variables
+  if (expectedVarCount > 0) {
+    const vars = options.variables || {};
+    const paramList: Array<{ type: string; text: string }> = [];
+    const keys = Object.keys(vars).sort((a, b) => parseInt(a, 10) - parseInt(b, 10));
+    keys.forEach((k) => {
+      paramList.push({ type: 'text', text: vars[k] || '-' });
+    });
+    while (paramList.length < expectedVarCount) {
+      paramList.push({ type: 'text', text: '-' });
+    }
+    if (paramList.length > expectedVarCount) {
+      paramList.length = expectedVarCount;
+    }
+    componentsPayload.push({
+      type: 'body',
+      parameters: paramList
+    });
+  }
+
+  // 4. Candidate languages to try in priority order
+  const preferredLang = options.template.language || (options.template.name === 'welcome_final_u' ? 'en_IN' : 'en');
+  const candidateLangs = Array.from(new Set([preferredLang, 'en_IN', 'en', 'en_US']));
+
+  let metaSuccess = false;
+  let metaResData: any = null;
+  let lastMetaError: string | null = null;
+
+  for (const lang of candidateLangs) {
+    const payload: Record<string, unknown> = {
+      messaging_product: 'whatsapp',
+      recipient_type: 'individual',
+      to: cleanPhone,
+      type: 'template',
+      template: {
+        name: options.template.name,
+        language: { code: lang },
+        ...(componentsPayload.length > 0 ? { components: componentsPayload } : {})
+      }
+    };
+
+    try {
+      const metaRes = await fetch(`https://graph.facebook.com/v21.0/${metaSettings.phone_number_id}/messages`, {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${metaSettings.access_token}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify(payload)
+      });
+
+      metaResData = await metaRes.json();
+      if (metaRes.ok && metaResData?.messages?.[0]?.id) {
+        metaSuccess = true;
+        break;
+      } else {
+        const errObj = metaResData?.error;
+        lastMetaError = errObj?.message
+          ? `[Meta Error ${errObj.code}] ${errObj.message}${errObj.error_data?.details ? `: ${errObj.error_data.details}` : ''}`
+          : 'Meta delivery failed';
+      }
+    } catch (err: unknown) {
+      lastMetaError = err instanceof Error ? err.message : 'Network error communicating with Meta';
+    }
+  }
+
+  // 5. Find or create conversation in Supabase
+  let convId: string | null = null;
+  const { data: conv } = await supabase
+    .from('conversations')
+    .select('id')
+    .eq('contact_id', options.contact.id)
+    .maybeSingle();
+
+  if (conv?.id) {
+    convId = conv.id;
+  } else {
+    const { data: newConv } = await supabase
+      .from('conversations')
+      .insert([{ contact_id: options.contact.id }])
+      .select('id')
+      .single();
+    convId = newConv?.id || null;
+  }
+
+  const now = new Date().toISOString();
+  const fullBodyText = options.renderedBody || options.template.body_text || `[Template: ${options.template.name}]`;
+
+  // 6. Record message in Supabase
+  if (metaSuccess) {
+    const wamid = metaResData?.messages?.[0]?.id || null;
+    const { data: insertedMsg } = await supabase
+      .from('messages')
+      .insert([{
+        conversation_id: convId,
+        contact_id: options.contact.id,
+        meta_message_id: wamid,
+        direction: 'outbound',
+        sender_type: 'agent',
+        message_type: 'template',
+        body: fullBodyText,
+        template_name: options.template.name,
+        template_data: {
+          template_name: options.template.name,
+          language_code: preferredLang,
+          components: componentsPayload,
+          variables: options.variables || {}
+        },
+        status: 'sent',
+        created_at: now
+      }])
+      .select('id')
+      .single();
+
+    if (convId) {
+      await supabase
+        .from('conversations')
+        .update({
+          last_message_text: fullBodyText,
+          last_message_at: now
+        })
+        .eq('id', convId);
+    }
+
+    await supabase
+      .from('contacts')
+      .update({ last_message_at: now })
+      .eq('id', options.contact.id);
+
+    return {
+      success: true,
+      messageId: insertedMsg?.id,
+      metaMessageId: wamid
+    };
+  } else {
+    await supabase
+      .from('messages')
+      .insert([{
+        conversation_id: convId,
+        contact_id: options.contact.id,
+        direction: 'outbound',
+        sender_type: 'agent',
+        message_type: 'template',
+        body: fullBodyText,
+        template_name: options.template.name,
+        template_data: {
+          template_name: options.template.name,
+          language_code: preferredLang,
+          components: componentsPayload,
+          variables: options.variables || {}
+        },
+        status: 'failed',
+        error_message: lastMetaError,
+        created_at: now
+      }]);
+
+    if (convId) {
+      await supabase
+        .from('conversations')
+        .update({
+          last_message_text: `⚠️ [Failed: ${options.template.name}]`,
+          last_message_at: now
+        })
+        .eq('id', convId);
+    }
+
+    return {
+      success: false,
+      error: lastMetaError || 'Failed to dispatch template via Meta API.'
+    };
+  }
+}
+
+
 
