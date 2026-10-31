@@ -138,6 +138,134 @@ Deno.serve(async (req: Request) => {
     );
   }
 
+  // Helper: Test whether a name is generic/placeholder rather than an actual human name
+  function isGenericLeadName(name?: string | null): boolean {
+    if (!name) return true;
+    const s = name.trim().toLowerCase();
+    return (
+      s.startsWith("lead ") ||
+      s.startsWith("lead -") ||
+      s.startsWith("lead-") ||
+      s.startsWith("whatsapp user") ||
+      s === "customer" ||
+      s === "user" ||
+      s === "unknown" ||
+      /^\+?\d{7,15}$/.test(s.replace(/[\s-]/g, ""))
+    );
+  }
+
+  // Helper: Extract full_name, first_name, and last_name from payload or contact
+  function extractLeadName(body: any, contact?: any): {
+    fullName: string | null;
+    firstName: string;
+    lastName: string;
+  } {
+    const candidates = [
+      body?.full_name,
+      body?.name,
+      body?.lead_name,
+      body?.fullName,
+      body?.leadName,
+      body?.["Full Name"],
+      body?.["full_name"],
+      body?.["Name"],
+      body?.["Customer Name"],
+      body?.["customer_name"],
+      body?.variables?.full_name,
+      body?.variables?.["Full Name"],
+      body?.variables?.name,
+      body?.variables?.["Name"],
+      body?.variables?.lead_name,
+      body?.variables?.["Customer Name"],
+      body?.variables?.customer_name,
+      body?.custom_variables?.full_name,
+      body?.custom_variables?.["Full Name"],
+      body?.custom_variables?.name,
+      body?.custom_variables?.lead_name,
+    ];
+
+    let rawName: string | null = null;
+    for (const c of candidates) {
+      if (typeof c === "string" && c.trim() && !isGenericLeadName(c)) {
+        rawName = c.trim();
+        break;
+      }
+    }
+
+    const candFirst =
+      body?.first_name ||
+      body?.["First Name"] ||
+      body?.variables?.first_name ||
+      body?.variables?.["First Name"] ||
+      body?.custom_variables?.first_name ||
+      body?.custom_variables?.["First Name"];
+
+    const candLast =
+      body?.last_name ||
+      body?.["Last Name"] ||
+      body?.variables?.last_name ||
+      body?.variables?.["Last Name"] ||
+      body?.custom_variables?.last_name ||
+      body?.custom_variables?.["Last Name"];
+
+    if (!rawName && (candFirst || candLast)) {
+      const combined = [candFirst, candLast].filter(Boolean).map(s => String(s).trim()).join(" ");
+      if (combined && !isGenericLeadName(combined)) {
+        rawName = combined;
+      }
+    }
+
+    if (!rawName && contact?.name && !isGenericLeadName(contact.name)) {
+      rawName = contact.name.trim();
+    }
+
+    if (!rawName) {
+      return {
+        fullName: null,
+        firstName: "Customer",
+        lastName: "",
+      };
+    }
+
+    const parts = rawName.split(/\s+/).filter(Boolean);
+    const firstName = candFirst ? String(candFirst).trim() : (parts[0] || rawName);
+    const lastName = candLast ? String(candLast).trim() : (parts.length > 1 ? parts.slice(1).join(" ") : "");
+
+    return {
+      fullName: rawName,
+      firstName,
+      lastName,
+    };
+  }
+
+  // Helper: Fuzzy case-insensitive and delimiter-insensitive key matcher for variables
+  function findVariableValue(lookupKey: string, ...sources: (Record<string, unknown> | null | undefined)[]): string | null {
+    if (!lookupKey) return null;
+    const cleanKey = lookupKey.trim().toLowerCase().replace(/[\s_-]+/g, "");
+
+    for (const src of sources) {
+      if (!src || typeof src !== "object") continue;
+
+      // 1. Direct exact match
+      if (src[lookupKey] !== undefined && src[lookupKey] !== null) {
+        const val = String(src[lookupKey]).trim();
+        if (val) return val;
+      }
+
+      // 2. Fuzzy normalized match across keys
+      for (const [k, v] of Object.entries(src)) {
+        if (v === undefined || v === null) continue;
+        const normK = k.trim().toLowerCase().replace(/[\s_-]+/g, "");
+        if (normK === cleanKey) {
+          const val = String(v).trim();
+          if (val) return val;
+        }
+      }
+    }
+
+    return null;
+  }
+
   // Helper: Parse site visit datetime (e.g. "2026-10-04 12:00:00") into Indian 12-hour format
   // Returns { date: "04 Oct 2026", time: "12:00 PM" }
   function parseSiteVisitDateTime(val: unknown): { date: string; time: string } | null {
@@ -4512,7 +4640,8 @@ Deno.serve(async (req: Request) => {
       }
 
       // 3. Upsert / Create Contact
-      const contactName = body.name || body.full_name || body.lead_name || contact?.name || `Lead ${cleanPhone}`;
+      const nameComp = extractLeadName(body, contact);
+      const contactName = nameComp.fullName || contact?.name || `Lead ${cleanPhone}`;
 
       if (!contact) {
         const { data: newContact, error: createContactErr } = await supabase
@@ -4532,12 +4661,12 @@ Deno.serve(async (req: Request) => {
           });
         }
         contact = newContact;
-      } else if (body.name || body.full_name || body.lead_name) {
+      } else if (nameComp.fullName && (contact.name !== nameComp.fullName || isGenericLeadName(contact.name))) {
         await supabase
           .from("contacts")
-          .update({ name: contactName })
+          .update({ name: nameComp.fullName })
           .eq("id", contact.id);
-        contact.name = contactName;
+        contact.name = nameComp.fullName;
       }
 
       // 4. Find or Create CRM Lead
@@ -4564,14 +4693,21 @@ Deno.serve(async (req: Request) => {
           defaultStageId = firstStage?.id || null;
         }
 
+        const initialCustomVars: Record<string, unknown> = {};
+        if (nameComp.fullName) {
+          initialCustomVars.full_name = nameComp.fullName;
+          initialCustomVars.first_name = nameComp.firstName;
+          initialCustomVars.last_name = nameComp.lastName;
+        }
+
         const { data: newLead, error: createLeadErr } = await supabase
           .from("crm_leads")
           .insert({
             contact_id: contact.id,
             stage_id: defaultStageId,
-            title: contactName || `Lead - ${cleanPhone}`,
+            title: nameComp.fullName || contactName || `Lead - ${cleanPhone}`,
             priority: body.priority || "medium",
-            custom_variables: {},
+            custom_variables: initialCustomVars,
           })
           .select("*, contact:contacts(*)")
           .single();
@@ -4596,7 +4732,7 @@ Deno.serve(async (req: Request) => {
 
       const systemKeys = new Set([
         "action", "phone_number", "phone", "mobile", "mobile_number", "to",
-        "name", "full_name", "lead_name", "template_name", "template", "template_variables",
+        "template_name", "template", "template_variables",
         "variables", "custom_variables", "stage", "stage_slug", "stage_id", "lead_id"
       ]);
 
@@ -4678,6 +4814,14 @@ Deno.serve(async (req: Request) => {
         const stageToResolve = body.stage || body.stage_slug || body.lead_stage;
         const matched = await resolveStage(String(stageToResolve));
         if (matched) leadUpdates.stage_id = matched.id;
+      }
+
+      // Explicitly store full_name, first_name, and last_name in custom_variables and title
+      if (nameComp.fullName) {
+        existingCustomVars.full_name = nameComp.fullName;
+        existingCustomVars.first_name = nameComp.firstName;
+        existingCustomVars.last_name = nameComp.lastName;
+        leadUpdates.title = nameComp.fullName;
       }
 
       leadUpdates.custom_variables = existingCustomVars;
@@ -4782,13 +4926,19 @@ Deno.serve(async (req: Request) => {
                 }
               }
 
-              let templateVars = body.template_variables || body.variables || null;
+              // 6. Dynamic Template Variable Resolution & Verification
+              const explicitTplVars = (typeof body.template_variables === "object" && body.template_variables !== null)
+                ? body.template_variables
+                : (typeof body.variables === "object" && body.variables !== null)
+                ? body.variables
+                : null;
+
+              let templateVars = explicitTplVars;
               const autoResolved: Record<string, string> = {};
 
-              const rawName = contactName || updatedLead?.title || "";
-              const nameParts = rawName.trim().split(/\s+/).filter(Boolean);
-              const firstName = nameParts[0] || "Customer";
-              const lastName = nameParts.length > 1 ? nameParts.slice(1).join(" ") : "";
+              const resolvedFullName = nameComp.fullName || contactName || updatedLead?.title || "";
+              const resolvedFirstName = nameComp.firstName || (resolvedFullName ? resolvedFullName.split(/\s+/)[0] : "Customer");
+              const resolvedLastName = nameComp.lastName || (resolvedFullName && resolvedFullName.split(/\s+/).length > 1 ? resolvedFullName.split(/\s+/).slice(1).join(" ") : "");
 
               if (tplMapping?.variable_mappings && Object.keys(tplMapping.variable_mappings).length > 0) {
                 const mappingObj = tplMapping.variable_mappings;
@@ -4800,33 +4950,64 @@ Deno.serve(async (req: Request) => {
                   const fb = fallbackObj[k] || "";
                   let val: string | null = null;
 
-                  if (mappedField?.startsWith("static:")) {
-                    val = mappedField.slice(7);
-                  } else if (mappedField === "first_name") {
-                    val = firstName;
-                  } else if (mappedField === "full_name") {
-                    val = rawName;
-                  } else if (mappedField === "last_name") {
-                    val = lastName;
-                  } else if (mappedField === "phone_number") {
-                    val = cleanPhone;
-                  } else if (mappedField === "budget") {
-                    val = String(updatedLead?.budget || existingCustomVars.budget || "");
-                  } else if (mappedField === "configuration") {
-                    val = String(updatedLead?.configuration || existingCustomVars.configuration || "");
-                  } else if (mappedField === "preferred_location") {
-                    val = String(updatedLead?.preferred_location || existingCustomVars.preferred_location || "");
-                  } else if (mappedField && existingCustomVars[mappedField]) {
-                    val = String(existingCustomVars[mappedField]);
-                  } else if (mappedField && incomingVars[mappedField]) {
-                    val = String(incomingVars[mappedField]);
+                  // 1. Check if caller passed an explicit variable for this numeric slot (e.g. template_variables["1"] or variables["1"])
+                  if (explicitTplVars && explicitTplVars[k] !== undefined && explicitTplVars[k] !== null && String(explicitTplVars[k]).trim()) {
+                    val = String(explicitTplVars[k]).trim();
                   }
 
-                  autoResolved[k] = (val && String(val).trim()) ? String(val).trim() : (fb || (k === "1" ? firstName : "-"));
+                  // 2. Resolve mapped field dynamically
+                  if (!val) {
+                    if (mappedField?.startsWith("static:")) {
+                      val = mappedField.slice(7);
+                    } else if (mappedField === "first_name") {
+                      val = resolvedFirstName;
+                    } else if (mappedField === "full_name" || mappedField === "name") {
+                      val = resolvedFullName;
+                    } else if (mappedField === "last_name") {
+                      val = resolvedLastName;
+                    } else if (mappedField === "phone_number") {
+                      val = cleanPhone;
+                    } else if (mappedField === "budget") {
+                      val = String(updatedLead?.budget || existingCustomVars.budget || "");
+                    } else if (mappedField === "configuration") {
+                      val = String(updatedLead?.configuration || existingCustomVars.configuration || "");
+                    } else if (mappedField === "preferred_location") {
+                      val = String(updatedLead?.preferred_location || existingCustomVars.preferred_location || "");
+                    } else if (mappedField === "preferred_call_time") {
+                      val = String(updatedLead?.preferred_call_time || existingCustomVars.preferred_call_time || "");
+                    } else if (mappedField) {
+                      // Fuzzy lookup across incoming payload & lead custom variables
+                      val = findVariableValue(mappedField, incomingVars, existingCustomVars);
+                    }
+                  }
+
+                  autoResolved[k] = (val && String(val).trim()) ? String(val).trim() : (fb || (k === "1" ? resolvedFirstName : "-"));
                 }
                 templateVars = autoResolved;
-              } else if (!templateVars) {
-                autoResolved["1"] = firstName;
+              } else if (explicitTplVars && typeof explicitTplVars === "object") {
+                const numericKeys = Object.keys(explicitTplVars).filter(k => /^\d+$/.test(k)).sort((a, b) => parseInt(a, 10) - parseInt(b, 10));
+                if (numericKeys.length > 0) {
+                  const resolvedNum: Record<string, string> = {};
+                  numericKeys.forEach(k => {
+                    resolvedNum[k] = String(explicitTplVars[k] || "-").trim();
+                  });
+                  templateVars = resolvedNum;
+                } else {
+                  // Named variables without template mapping: Map slot 1 to first_name/full_name, sequential slots to other variables
+                  const resolvedNamed: Record<string, string> = {};
+                  resolvedNamed["1"] = resolvedFirstName;
+                  let slotIndex = 2;
+                  for (const [vKey, vVal] of Object.entries(explicitTplVars)) {
+                    if (["full_name", "first_name", "last_name", "name"].includes(vKey.toLowerCase())) continue;
+                    if (vVal !== undefined && vVal !== null && String(vVal).trim()) {
+                      resolvedNamed[String(slotIndex)] = String(vVal).trim();
+                      slotIndex++;
+                    }
+                  }
+                  templateVars = resolvedNamed;
+                }
+              } else {
+                autoResolved["1"] = resolvedFirstName;
                 templateVars = autoResolved;
               }
 
@@ -4844,6 +5025,8 @@ Deno.serve(async (req: Request) => {
                   parameters: paramList,
                 });
               }
+
+              console.log(`[ingest_lead] Template '${templateName}' dispatching to ${cleanPhone} with parameters:`, JSON.stringify(paramList));
 
               const preferredLang = body.language_code || body.language || tplMapping?.language || "en";
               const candidateLangs = [preferredLang, "en", "en_IN", "en_US"];
@@ -5316,6 +5499,22 @@ Deno.serve(async (req: Request) => {
 
       // Always strip out first_inquiry from variables
       delete existingCustomVars.first_inquiry;
+
+      // Check if customer name was provided in update payload
+      const updateNameComp = extractLeadName(body, curLead.contact);
+      if (updateNameComp.fullName) {
+        existingCustomVars.full_name = updateNameComp.fullName;
+        existingCustomVars.first_name = updateNameComp.firstName;
+        existingCustomVars.last_name = updateNameComp.lastName;
+        updates.title = updateNameComp.fullName;
+
+        if (curLead.contact_id) {
+          await supabase
+            .from("contacts")
+            .update({ name: updateNameComp.fullName })
+            .eq("id", curLead.contact_id);
+        }
+      }
 
       updates.custom_variables = existingCustomVars;
 

@@ -397,9 +397,37 @@ Deno.serve(async (req: Request) => {
           const fromPhone = msg.from; // e.g. "919876543210"
           const wamid = msg.id;
           const contactProfile = value.contacts?.find((c: { wa_id: string }) => c.wa_id === fromPhone);
-          const contactName = contactProfile?.profile?.name || `WhatsApp User (${fromPhone})`;
+          const rawProfileName = contactProfile?.profile?.name?.trim() || null;
 
-          // 1. Upsert Contact
+          const isGenericName = (s?: string | null): boolean => {
+            if (!s) return true;
+            const l = s.trim().toLowerCase();
+            return (
+              l.startsWith("lead ") ||
+              l.startsWith("lead -") ||
+              l.startsWith("lead-") ||
+              l.startsWith("whatsapp user") ||
+              l === "customer" ||
+              l === "user" ||
+              /^\+?\d{7,15}$/.test(l.replace(/[\s-]/g, ""))
+            );
+          };
+
+          // 1. Check existing contact first so we preserve customer name from instant form if profile name is missing
+          const { data: existingContact } = await supabase
+            .from("contacts")
+            .select("id, name, phone_number")
+            .eq("phone_number", fromPhone)
+            .maybeSingle();
+
+          let contactName = existingContact?.name;
+          if (rawProfileName) {
+            contactName = rawProfileName;
+          } else if (!contactName || isGenericName(contactName)) {
+            contactName = `WhatsApp User (${fromPhone})`;
+          }
+
+          // Upsert Contact
           const { data: contact } = await supabase
             .from("contacts")
             .upsert(
@@ -644,32 +672,70 @@ Deno.serve(async (req: Request) => {
             status: "delivered",
           });
 
-          // 4. Auto-Lead Creation in CRM (if new contact without lead)
+          // 4. Lead Creation or Profile Name Sync in CRM
           const { data: existingLead } = await supabase
             .from("crm_leads")
-            .select("id")
+            .select("id, title, custom_variables")
             .eq("contact_id", contact.id)
             .maybeSingle();
 
           let leadId = existingLead?.id;
 
-          if (!existingLead) {
+          const waNameParts = (rawProfileName || contactName || "").split(/\s+/).filter(Boolean);
+          const waFirstName = waNameParts[0] || (rawProfileName || "Customer");
+          const waLastName = waNameParts.length > 1 ? waNameParts.slice(1).join(" ") : "";
+
+          if (existingLead) {
+            // If Meta provided a real WhatsApp profile name, sync full_name, first_name, and last_name into CRM
+            if (rawProfileName) {
+              const curVars = (existingLead.custom_variables && typeof existingLead.custom_variables === "object")
+                ? { ...existingLead.custom_variables }
+                : {};
+
+              curVars.full_name = rawProfileName;
+              curVars.first_name = waFirstName;
+              curVars.last_name = waLastName;
+
+              const leadUpdates: Record<string, unknown> = {
+                custom_variables: curVars,
+                updated_at: new Date().toISOString(),
+              };
+
+              // If lead title is generic, update it to customer's actual profile name
+              if (isGenericName(existingLead.title)) {
+                leadUpdates.title = rawProfileName;
+              }
+
+              await supabase
+                .from("crm_leads")
+                .update(leadUpdates)
+                .eq("id", existingLead.id);
+            }
+          } else {
             const { data: newLeadStage } = await supabase
               .from("crm_stages")
               .select("id")
               .eq("slug", "new-lead")
               .maybeSingle();
 
+            const leadTitle = rawProfileName || contactName;
+            const initVars: Record<string, unknown> = {
+              source: "WhatsApp Incoming",
+            };
+            if (rawProfileName) {
+              initVars.full_name = rawProfileName;
+              initVars.first_name = waFirstName;
+              initVars.last_name = waLastName;
+            }
+
             const { data: createdLead } = await supabase
               .from("crm_leads")
               .insert({
                 contact_id: contact.id,
                 stage_id: newLeadStage?.id || null,
-                title: `${contactName} - ${fromPhone}`,
+                title: leadTitle,
                 priority: "medium",
-                custom_variables: {
-                  source: "WhatsApp Incoming",
-                },
+                custom_variables: initVars,
               })
               .select("id")
               .single();

@@ -322,6 +322,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
           );
         }
       })
+      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'contacts' }, (payload) => {
+        const updatedContact = payload.new as Contact;
+        setConversations(prev =>
+          prev.map(c => (c.contact_id === updatedContact.id ? { ...c, contact: { ...c.contact, ...updatedContact } } : c))
+        );
+      })
       .subscribe();
 
     const msgSubscription = supabase
