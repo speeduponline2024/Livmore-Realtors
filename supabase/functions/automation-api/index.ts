@@ -195,18 +195,30 @@ Deno.serve(async (req: Request) => {
     const candFirst =
       body?.first_name ||
       body?.["First Name"] ||
+      body?.firstName ||
+      body?.firstname ||
       body?.variables?.first_name ||
       body?.variables?.["First Name"] ||
+      body?.variables?.firstName ||
+      body?.variables?.firstname ||
       body?.custom_variables?.first_name ||
-      body?.custom_variables?.["First Name"];
+      body?.custom_variables?.["First Name"] ||
+      body?.custom_variables?.firstName ||
+      body?.custom_variables?.firstname;
 
     const candLast =
       body?.last_name ||
       body?.["Last Name"] ||
+      body?.lastName ||
+      body?.lastname ||
       body?.variables?.last_name ||
       body?.variables?.["Last Name"] ||
+      body?.variables?.lastName ||
+      body?.variables?.lastname ||
       body?.custom_variables?.last_name ||
-      body?.custom_variables?.["Last Name"];
+      body?.custom_variables?.["Last Name"] ||
+      body?.custom_variables?.lastName ||
+      body?.custom_variables?.lastname;
 
     if (!rawName && (candFirst || candLast)) {
       const combined = [candFirst, candLast].filter(Boolean).map(s => String(s).trim()).join(" ");
