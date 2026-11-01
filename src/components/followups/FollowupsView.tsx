@@ -1,4 +1,13 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import {
+  useCrmStages,
+  useCrmLeads,
+  useCrmTasks,
+  useCrmRealtimeSync,
+  CRM_QUERY_KEYS,
+  type EnrichedTask,
+} from '@/hooks/useCrmData';
 import { 
   CalendarClock, 
   Calendar, 
@@ -57,11 +66,7 @@ import {
   type FollowupCandidate,
   type FollowupActionRecord,
 } from '@/lib/followups';
-import type { CrmLead, CrmStage, CrmTask } from '@/types/database';
-
-interface EnrichedTask extends CrmTask {
-  lead?: CrmLead;
-}
+import type { CrmLead, CrmStage } from '@/types/database';
 
 interface FollowupsViewProps {
   onOpenChat: (contactId: string) => void;
@@ -96,11 +101,33 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
   const [historyCurrentPage, setHistoryCurrentPage] = useState(1);
   const HISTORY_PER_PAGE = 8;
 
-  // CRM Tasks State
-  const [tasks, setTasks] = useState<EnrichedTask[]>([]);
-  const [stages, setStages] = useState<CrmStage[]>([]);
-  const [leads, setLeads] = useState<CrmLead[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
+  // CRM Tasks & Leads State (Powered by TanStack Query Shared Cache)
+  const queryClient = useQueryClient();
+  const { data: stages = [], refetch: refetchStages } = useCrmStages();
+  const { data: leads = [], isLoading: isLeadsLoading, refetch: refetchLeads } = useCrmLeads();
+  const { data: tasks = [], isLoading: isTasksLoading, refetch: refetchTasks } = useCrmTasks();
+  useCrmRealtimeSync();
+
+  const [isManualRefreshing, setIsManualRefreshing] = useState(false);
+  const isLoading = (isLeadsLoading && leads.length === 0) || (isTasksLoading && tasks.length === 0) || isManualRefreshing;
+
+  const setLeads = (updater: React.SetStateAction<CrmLead[]>) => {
+    queryClient.setQueryData<CrmLead[]>(CRM_QUERY_KEYS.leads, (old = []) => {
+      return typeof updater === 'function' ? updater(old) : updater;
+    });
+  };
+
+  const setTasks = (updater: React.SetStateAction<EnrichedTask[]>) => {
+    queryClient.setQueryData<EnrichedTask[]>(CRM_QUERY_KEYS.tasks, (old = []) => {
+      return typeof updater === 'function' ? updater(old) : updater;
+    });
+  };
+
+  const setStages = (updater: React.SetStateAction<CrmStage[]>) => {
+    queryClient.setQueryData<CrmStage[]>(CRM_QUERY_KEYS.stages, (old = []) => {
+      return typeof updater === 'function' ? updater(old) : updater;
+    });
+  };
   const [taskSearchQuery, setTaskSearchQuery] = useState('');
   const [taskFilterType, setTaskFilterType] = useState<'all' | 'pending' | 'today' | 'overdue' | 'completed'>('all');
   const [taskViewMode, setTaskViewMode] = useState<'timeline' | 'stages'>('timeline');
@@ -120,63 +147,28 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
 
   const { success: toastSuccess, error: toastError, warning: toastWarning } = useToast();
 
-  // Load backend CRM data
-  const fetchData = async () => {
+  // Synchronize webhook settings between Supabase automation_settings and local storage
+  const syncWebhookSettings = async () => {
     try {
-      setIsLoading(true);
-      const [tasksRes, stagesRes, leadsRes, autoSettingsRes] = await Promise.all([
-        supabase
-          .from('crm_tasks')
-          .select(`
-            *,
-            lead:crm_leads(
-              *,
-              contact:contacts(*),
-              stage:crm_stages(*)
-            )
-          `)
-          .order('due_date', { ascending: true }),
-        supabase
-          .from('crm_stages')
-          .select('*')
-          .order('position', { ascending: true }),
-        supabase
-          .from('crm_leads')
-          .select(`
-            *,
-            contact:contacts(*),
-            stage:crm_stages(*),
-            tasks:crm_tasks(*),
-            call_logs:call_logs(*),
-            notes:crm_notes(*)
-          `)
-          .order('updated_at', { ascending: false }),
-        supabase
-          .from('automation_settings')
-          .select('*')
-          .limit(1)
-          .maybeSingle(),
-      ]);
+      const { data: autoSettingsData } = await supabase
+        .from('automation_settings')
+        .select('*')
+        .limit(1)
+        .maybeSingle();
 
-      if (tasksRes.data) setTasks(tasksRes.data as unknown as EnrichedTask[]);
-      if (stagesRes.data) setStages(stagesRes.data);
-      if (leadsRes.data) setLeads(leadsRes.data as unknown as CrmLead[]);
-
-      // Sync Follow-up Webhook Settings between Supabase automation_settings and localStorage
-      if (autoSettingsRes.data) {
-        const dbUrl = autoSettingsRes.data.followup_webhook_url;
+      if (autoSettingsData) {
+        const dbUrl = autoSettingsData.followup_webhook_url;
         const localSettings = getFollowupSettings();
         if (!isPlaceholderFollowupUrl(dbUrl)) {
           const merged: FollowupSettings = {
             webhook_url: dbUrl.trim(),
-            is_enabled: autoSettingsRes.data.is_followup_enabled ?? localSettings.is_enabled ?? true,
-            inactivity_hours: autoSettingsRes.data.followup_inactivity_hours ?? localSettings.inactivity_hours ?? 24,
-            updated_at: autoSettingsRes.data.updated_at,
+            is_enabled: autoSettingsData.is_followup_enabled ?? localSettings.is_enabled ?? true,
+            inactivity_hours: autoSettingsData.followup_inactivity_hours ?? localSettings.inactivity_hours ?? 24,
+            updated_at: autoSettingsData.updated_at,
           };
           saveFollowupSettings(merged);
           setFollowupSettings(merged);
         } else if (!isPlaceholderFollowupUrl(localSettings.webhook_url)) {
-          // Push localStorage URL up to Supabase so backend edge functions can use it for post-call triggers
           await supabase
             .from('automation_settings')
             .update({
@@ -185,7 +177,7 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
               followup_inactivity_hours: localSettings.inactivity_hours ?? 24,
               updated_at: new Date().toISOString(),
             })
-            .eq('id', autoSettingsRes.data.id);
+            .eq('id', autoSettingsData.id);
         } else {
           const cleaned: FollowupSettings = {
             ...localSettings,
@@ -195,37 +187,31 @@ export const FollowupsView: React.FC<FollowupsViewProps> = ({
           setFollowupSettings(cleaned);
         }
       }
-    } catch (err) {
-      console.error('Error fetching followups:', err);
-    } finally {
-      setIsLoading(false);
+    } catch (e) {
+      console.error('Error syncing webhook settings:', e);
     }
   };
 
   useEffect(() => {
-    fetchData();
-
-    // Realtime subscription for live follow-up synchronization
-    const channel = supabase
-      .channel('followups_sync')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'crm_tasks' }, () => {
-        fetchData();
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'crm_leads' }, () => {
-        fetchData();
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'crm_notes' }, () => {
-        fetchData();
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'messages' }, () => {
-        fetchData();
-      })
-      .subscribe();
-
-    return () => {
-      supabase.removeChannel(channel);
-    };
+    syncWebhookSettings();
   }, []);
+
+  // Refresh followups data via TanStack Query cache invalidation
+  const fetchData = async () => {
+    setIsManualRefreshing(true);
+    try {
+      await Promise.all([
+        refetchTasks(),
+        refetchStages(),
+        refetchLeads(),
+        syncWebhookSettings(),
+      ]);
+    } catch (err) {
+      console.error('Error fetching followups:', err);
+    } finally {
+      setIsManualRefreshing(false);
+    }
+  };
 
   // Compute Upcoming Follow-up Candidates (24-Hour Rolling Inactivity)
   const candidates = useMemo(() => {

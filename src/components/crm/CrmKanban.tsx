@@ -1,4 +1,12 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import {
+  useCrmStages,
+  useCrmLeads,
+  useUnreadMap,
+  useCrmRealtimeSync,
+  CRM_QUERY_KEYS,
+} from '@/hooks/useCrmData';
 import { 
   MessageSquare, 
   ChevronRight, 
@@ -114,13 +122,37 @@ export const CrmKanban: React.FC<CrmKanbanProps> = ({
   onOpenTemplateModal,
   currentUser,
 }) => {
-  const [stages, setStages] = useState<CrmStage[]>([]);
-  const [leads, setLeads] = useState<CrmLead[]>([]);
+  const queryClient = useQueryClient();
+  const { data: stages = [], refetch: refetchStages } = useCrmStages();
+  const { data: leads = [], isLoading: isLeadsLoading, refetch: refetchLeads } = useCrmLeads();
+  const { data: unreadMap = {}, refetch: refetchUnreadMap } = useUnreadMap();
+  useCrmRealtimeSync();
+
+  const [isManualRefreshing, setIsManualRefreshing] = useState(false);
+  const isLoading = isLeadsLoading || isManualRefreshing;
+
+  const setLeads = (updater: React.SetStateAction<CrmLead[]>) => {
+    queryClient.setQueryData<CrmLead[]>(CRM_QUERY_KEYS.leads, (old = []) => {
+      return typeof updater === 'function' ? updater(old) : updater;
+    });
+  };
+
+  const setStages = (updater: React.SetStateAction<CrmStage[]>) => {
+    queryClient.setQueryData<CrmStage[]>(CRM_QUERY_KEYS.stages, (old = []) => {
+      return typeof updater === 'function' ? updater(old) : updater;
+    });
+  };
+
+  const setUnreadMap = (updater: React.SetStateAction<Record<string, number>>) => {
+    queryClient.setQueryData<Record<string, number>>(CRM_QUERY_KEYS.unreadMap, (old = {}) => {
+      return typeof updater === 'function' ? updater(old) : updater;
+    });
+  };
+
   const [selectedLead, setSelectedLead] = useState<CrmLead | null>(null);
   const [leadToDelete, setLeadToDelete] = useState<CrmLead | null>(null);
   const [isDeletingLead, setIsDeletingLead] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
-  const [isLoading, setIsLoading] = useState(true);
   const [activeStageFilter, setActiveStageFilter] = useState<string | null>(null);
   const [dateFilter, setDateFilter] = useState<LeadDateFilter>('all');
   const [viewMode, setViewMode] = useState<'kanban' | 'list'>('kanban');
@@ -258,8 +290,7 @@ export const CrmKanban: React.FC<CrmKanbanProps> = ({
     return counts;
   }, [activeLeads]);
 
-  // Unread messages map: contactId -> unreadCount
-  const [unreadMap, setUnreadMap] = useState<Record<string, number>>({});
+  // Unread messages map: contactId -> unreadCount (Managed by TanStack Query useUnreadMap)
 
   // Universal Lead variables system across all leads
   const [universalVarKeys, setUniversalVarKeys] = useState<string[]>(getStoredUniversalKeys);
@@ -327,106 +358,25 @@ export const CrmKanban: React.FC<CrmKanbanProps> = ({
   };
 
   const fetchData = async () => {
+    setIsManualRefreshing(true);
     try {
-      const [stagesRes, leadsRes, convsRes] = await Promise.all([
-        supabase.from('crm_stages').select('*').order('position', { ascending: true }),
-        supabase.from('crm_leads').select(`
-          *,
-          contact:contacts(*),
-          stage:crm_stages(*),
-          notes:crm_notes(id),
-          tasks:crm_tasks(id),
-          call_logs:call_logs(id)
-        `).order('position', { ascending: true }).order('updated_at', { ascending: false }),
-        supabase.from('conversations').select('contact_id, unread_count').gt('unread_count', 0),
-      ]);
-
-      if (stagesRes.data) setStages(stagesRes.data);
-      if (leadsRes.data) {
-        setLeads(leadsRes.data as unknown as CrmLead[]);
-        if (highlightLeadId) {
-          const matched = leadsRes.data.find(l => l.id === highlightLeadId);
-          if (matched) setSelectedLead(matched as unknown as CrmLead);
-        } else if (highlightContactId) {
-          const matched = leadsRes.data.find(l => l.contact_id === highlightContactId);
-          if (matched) setSelectedLead(matched as unknown as CrmLead);
-        }
-      }
-      if (convsRes.data) {
-        const map: Record<string, number> = {};
-        convsRes.data.forEach((c) => {
-          if (c.contact_id && c.unread_count > 0) {
-            map[c.contact_id] = c.unread_count;
-          }
-        });
-        setUnreadMap(map);
-      }
-    } catch (err) {
-      console.error('Error fetching CRM data:', err);
+      await Promise.all([refetchStages(), refetchLeads(), refetchUnreadMap()]);
     } finally {
-      setIsLoading(false);
+      setIsManualRefreshing(false);
     }
   };
 
+  // Synchronize highlighted lead from props when leads are loaded or selection prop changes
   useEffect(() => {
-    fetchData();
-
-    // 5-second debounce batches bursts of rapid database updates into a single query to reduce egress
-    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
-    const debouncedFetchData = () => {
-      if (debounceTimer) clearTimeout(debounceTimer);
-      debounceTimer = setTimeout(() => {
-        fetchData();
-      }, 5000);
-    };
-
-    const leadsChannel = supabase
-      .channel('crm_realtime')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'crm_leads' }, debouncedFetchData)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'crm_notes' }, debouncedFetchData)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'crm_tasks' }, debouncedFetchData)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'call_logs' }, debouncedFetchData)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'conversations' }, (payload) => {
-        if (payload.eventType === 'DELETE') {
-          const oldRec = payload.old as { contact_id?: string };
-          if (oldRec?.contact_id) {
-            setUnreadMap(prev => {
-              const next = { ...prev };
-              delete next[oldRec.contact_id!];
-              return next;
-            });
-          }
-        } else {
-          const newRec = payload.new as { contact_id?: string; unread_count?: number };
-          if (newRec?.contact_id) {
-            setUnreadMap(prev => {
-              const next = { ...prev };
-              if (newRec.unread_count && newRec.unread_count > 0) {
-                next[newRec.contact_id!] = newRec.unread_count;
-              } else {
-                delete next[newRec.contact_id!];
-              }
-              return next;
-            });
-          }
-        }
-      })
-      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages' }, (payload) => {
-        const msg = payload.new as { contact_id?: string; direction?: string };
-        if (msg && msg.direction === 'inbound' && msg.contact_id) {
-          setUnreadMap(prev => ({
-            ...prev,
-            [msg.contact_id!]: (prev[msg.contact_id!] || 0) + 1,
-          }));
-        }
-      })
-      .subscribe();
-
-    return () => {
-      supabase.removeChannel(leadsChannel);
-      if (debounceTimer) clearTimeout(debounceTimer);
-    };
-  }, [highlightContactId, highlightLeadId]);
+    if (!leads || leads.length === 0) return;
+    if (highlightLeadId) {
+      const matched = leads.find(l => l.id === highlightLeadId);
+      if (matched) setSelectedLead(matched);
+    } else if (highlightContactId) {
+      const matched = leads.find(l => l.contact_id === highlightContactId);
+      if (matched) setSelectedLead(matched);
+    }
+  }, [highlightLeadId, highlightContactId, leads]);
 
   // Automatically learn universal variable keys strictly from incoming lead data across the CRM
   useEffect(() => {
