@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
 import { 
   Search, 
   Send, 
@@ -22,6 +22,7 @@ import {
   Maximize2,
   Download,
   Mic,
+  ChevronDown,
   Image as ImageIcon
 } from 'lucide-react';
 import { supabase, getAutomationApiUrl } from '@/lib/supabase';
@@ -179,6 +180,25 @@ export const ChatView: React.FC<ChatViewProps> = ({
   };
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const chatScrollContainerRef = useRef<HTMLDivElement>(null);
+  const scrollSnapshotRef = useRef<{ scrollHeight: number; scrollTop: number } | null>(null);
+  const isPrependingOlderRef = useRef(false);
+  const isInitialLoadForConvRef = useRef(true);
+  const shouldScrollToBottomRef = useRef(false);
+  const [showScrollBottomBtn, setShowScrollBottomBtn] = useState(false);
+  const messagesCacheRef = useRef<Map<string, { msgs: Message[]; hasMore: boolean; oldestTs: string | null }>>(new Map());
+
+  const scrollToBottom = useCallback((behavior: ScrollBehavior = 'smooth') => {
+    messagesEndRef.current?.scrollIntoView({ behavior });
+  }, []);
+
+  const handleChatScroll = useCallback(() => {
+    const container = chatScrollContainerRef.current;
+    if (!container) return;
+    const distanceFromBottom = container.scrollHeight - container.scrollTop - container.clientHeight;
+    setShowScrollBottomBtn(distanceFromBottom > 220);
+  }, []);
+
   const { error: toastError, success: toastSuccess } = useToast();
 
   // Fetch initial conversations (limit 25)
@@ -250,10 +270,19 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }
   };
 
-  // Fetch latest 20 messages for active conversation
+  // Fetch latest 20 messages for active conversation with instant cache-first display
   const fetchMessages = async (convId: string) => {
     try {
-      setIsLoadingMessages(true);
+      const cached = messagesCacheRef.current.get(convId);
+      if (cached && cached.msgs.length > 0) {
+        setMessages(cached.msgs);
+        setHasMoreMessages(cached.hasMore);
+        setOldestMessageTimestamp(cached.oldestTs);
+        setIsLoadingMessages(false);
+      } else {
+        setIsLoadingMessages(true);
+      }
+
       const { data, error } = await supabase
         .from('messages')
         .select('*')
@@ -264,13 +293,18 @@ export const ChatView: React.FC<ChatViewProps> = ({
       if (error) throw error;
       const rawMsgs = (data || []) as Message[];
       const chronMsgs = [...rawMsgs].reverse();
+      const hasMore = rawMsgs.length === MESSAGES_PAGE_SIZE;
+      const oldestTs = chronMsgs.length > 0 ? chronMsgs[0].created_at : null;
+
       setMessages(chronMsgs);
-      setHasMoreMessages(rawMsgs.length === MESSAGES_PAGE_SIZE);
-      if (chronMsgs.length > 0) {
-        setOldestMessageTimestamp(chronMsgs[0].created_at);
-      } else {
-        setOldestMessageTimestamp(null);
-      }
+      setHasMoreMessages(hasMore);
+      setOldestMessageTimestamp(oldestTs);
+
+      messagesCacheRef.current.set(convId, {
+        msgs: chronMsgs,
+        hasMore,
+        oldestTs,
+      });
 
       // Reset unread count in DB and in memory
       await supabase
@@ -288,9 +322,20 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }
   };
 
-  // Load older 20 messages for active conversation
+  // Load older 20 messages for active conversation with smooth scroll anchoring
   const loadOlderMessages = async () => {
     if (!selectedConvId || isLoadingOlderMessages || !hasMoreMessages || !oldestMessageTimestamp) return;
+
+    // Capture exact scroll dimensions before prepending DOM elements
+    const container = chatScrollContainerRef.current;
+    if (container) {
+      scrollSnapshotRef.current = {
+        scrollHeight: container.scrollHeight,
+        scrollTop: container.scrollTop,
+      };
+      isPrependingOlderRef.current = true;
+    }
+
     setIsLoadingOlderMessages(true);
     try {
       const { data, error } = await supabase
@@ -305,16 +350,30 @@ export const ChatView: React.FC<ChatViewProps> = ({
       const olderRaw = (data || []) as Message[];
       if (olderRaw.length > 0) {
         const chronOlder = [...olderRaw].reverse();
-        setMessages(prev => [...chronOlder, ...prev]);
+        setMessages(prev => {
+          const updated = [...chronOlder, ...prev];
+          if (selectedConvId) {
+            messagesCacheRef.current.set(selectedConvId, {
+              msgs: updated,
+              hasMore: olderRaw.length === MESSAGES_PAGE_SIZE,
+              oldestTs: chronOlder[0].created_at,
+            });
+          }
+          return updated;
+        });
         setOldestMessageTimestamp(chronOlder[0].created_at);
         if (olderRaw.length < MESSAGES_PAGE_SIZE) {
           setHasMoreMessages(false);
         }
       } else {
         setHasMoreMessages(false);
+        isPrependingOlderRef.current = false;
+        scrollSnapshotRef.current = null;
       }
     } catch (err) {
       console.error('Error loading older messages:', err);
+      isPrependingOlderRef.current = false;
+      scrollSnapshotRef.current = null;
     } finally {
       setIsLoadingOlderMessages(false);
     }
@@ -411,12 +470,44 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
   useEffect(() => {
     if (selectedConvId) {
+      isInitialLoadForConvRef.current = true;
+      setShowScrollBottomBtn(false);
       fetchMessages(selectedConvId);
     }
   }, [selectedConvId]);
 
-  useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  useLayoutEffect(() => {
+    const container = chatScrollContainerRef.current;
+    if (!container) return;
+
+    // 1. If we just prepended older messages, maintain exact visual scroll anchor
+    if (isPrependingOlderRef.current && scrollSnapshotRef.current) {
+      const heightDiff = container.scrollHeight - scrollSnapshotRef.current.scrollHeight;
+      container.scrollTop = scrollSnapshotRef.current.scrollTop + heightDiff;
+      scrollSnapshotRef.current = null;
+      isPrependingOlderRef.current = false;
+      return;
+    }
+
+    // 2. Initial load for conversation: jump immediately to bottom
+    if (isInitialLoadForConvRef.current && messages.length > 0) {
+      messagesEndRef.current?.scrollIntoView({ behavior: 'auto' });
+      isInitialLoadForConvRef.current = false;
+      return;
+    }
+
+    // 3. User explicitly sent a message: smooth scroll to bottom
+    if (shouldScrollToBottomRef.current) {
+      messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+      shouldScrollToBottomRef.current = false;
+      return;
+    }
+
+    // 4. Inbound real-time message: auto-scroll ONLY if user is already near bottom
+    const distanceFromBottom = container.scrollHeight - container.scrollTop - container.clientHeight;
+    if (distanceFromBottom < 160) {
+      messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }
   }, [messages]);
 
   const activeConversation = conversations.find(c => c.id === selectedConvId);
@@ -498,6 +589,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       error_message: null,
       created_at: new Date().toISOString(),
     };
+    shouldScrollToBottomRef.current = true;
     setMessages(prev => [...prev, optimisticMsg]);
 
     try {
@@ -855,7 +947,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             )}
 
             {/* Messages Scroll Area */}
-            <div className="flex-1 overflow-y-auto p-6 space-y-4 bg-background">
+            <div ref={chatScrollContainerRef} onScroll={handleChatScroll} className="relative flex-1 overflow-y-auto p-6 space-y-4 bg-background">
               {/* Pagination: Load Older Messages */}
               {hasMoreMessages && (
                 <div className="flex justify-center pb-2">
@@ -1142,6 +1234,18 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 })
               )}
               <div ref={messagesEndRef} />
+              {showScrollBottomBtn && (
+                <div className="sticky bottom-2 flex justify-end pointer-events-none z-20">
+                  <button
+                    type="button"
+                    onClick={() => scrollToBottom('smooth')}
+                    className="pointer-events-auto px-3 py-1.5 bg-card/95 hover:bg-card border border-border shadow-md rounded-full text-xs font-medium text-foreground flex items-center gap-1.5 transition-all animate-in fade-in cursor-pointer hover:border-primary"
+                  >
+                    <ChevronDown className="w-3.5 h-3.5 text-primary" />
+                    <span>Scroll to latest</span>
+                  </button>
+                </div>
+              )}
             </div>
 
             {/* Chat Input Section */}
