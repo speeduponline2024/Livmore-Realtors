@@ -133,6 +133,9 @@ export function useUnreadMap() {
   });
 }
 
+let activeCrmChannel: ReturnType<typeof supabase.channel> | null = null;
+let crmSubscriberCount = 0;
+
 /**
  * Centralized Realtime Synchronization Hook
  * Listens to database events and debounces cache invalidations
@@ -150,44 +153,70 @@ export function useCrmRealtimeSync() {
       }, 2500);
     };
 
-    const channel = supabase
-      .channel('crm_shared_realtime')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'crm_leads' }, triggerDebouncedInvalidate)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'crm_notes' }, triggerDebouncedInvalidate)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'crm_tasks' }, triggerDebouncedInvalidate)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'call_logs' }, triggerDebouncedInvalidate)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'conversations' }, (payload) => {
-        queryClient.setQueryData<Record<string, number>>(CRM_QUERY_KEYS.unreadMap, (old = {}) => {
-          const next = { ...old };
-          if (payload.eventType === 'DELETE') {
-            const oldRec = payload.old as { contact_id?: string };
-            if (oldRec?.contact_id) delete next[oldRec.contact_id];
-          } else {
-            const newRec = payload.new as { contact_id?: string; unread_count?: number };
-            if (newRec?.contact_id) {
-              if (newRec.unread_count && newRec.unread_count > 0) {
-                next[newRec.contact_id] = newRec.unread_count;
-              } else {
-                delete next[newRec.contact_id];
-              }
-            }
-          }
-          return next;
-        });
-      })
-      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages' }, (payload) => {
-        const msg = payload.new as { contact_id?: string; direction?: string };
-        if (msg && msg.direction === 'inbound' && msg.contact_id) {
-          queryClient.setQueryData<Record<string, number>>(CRM_QUERY_KEYS.unreadMap, (old = {}) => ({
-            ...old,
-            [msg.contact_id!]: (old[msg.contact_id!] || 0) + 1,
-          }));
+    crmSubscriberCount++;
+
+    if (crmSubscriberCount === 1) {
+      try {
+        // Clean up any stale channel with this topic if it exists
+        const existing = supabase.getChannels().find(c => c.topic === 'realtime:crm_shared_realtime');
+        if (existing) {
+          supabase.removeChannel(existing);
         }
-      })
-      .subscribe();
+
+        activeCrmChannel = supabase
+          .channel('crm_shared_realtime')
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'crm_leads' }, triggerDebouncedInvalidate)
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'crm_notes' }, triggerDebouncedInvalidate)
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'crm_tasks' }, triggerDebouncedInvalidate)
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'call_logs' }, triggerDebouncedInvalidate)
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'conversations' }, (payload) => {
+            queryClient.setQueryData<Record<string, number>>(CRM_QUERY_KEYS.unreadMap, (old = {}) => {
+              const next = { ...old };
+              if (payload.eventType === 'DELETE') {
+                const oldRec = payload.old as { contact_id?: string };
+                if (oldRec?.contact_id) delete next[oldRec.contact_id];
+              } else {
+                const newRec = payload.new as { contact_id?: string; unread_count?: number };
+                if (newRec?.contact_id) {
+                  if (newRec.unread_count && newRec.unread_count > 0) {
+                    next[newRec.contact_id] = newRec.unread_count;
+                  } else {
+                    delete next[newRec.contact_id];
+                  }
+                }
+              }
+              return next;
+            });
+          })
+          .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages' }, (payload) => {
+            const msg = payload.new as { contact_id?: string; direction?: string };
+            if (msg && msg.direction === 'inbound' && msg.contact_id) {
+              queryClient.setQueryData<Record<string, number>>(CRM_QUERY_KEYS.unreadMap, (old = {}) => ({
+                ...old,
+                [msg.contact_id!]: (old[msg.contact_id!] || 0) + 1,
+              }));
+            }
+          });
+
+        activeCrmChannel.subscribe();
+      } catch (err) {
+        console.error('[useCrmRealtimeSync] Error initializing channel:', err);
+      }
+    }
 
     return () => {
-      supabase.removeChannel(channel);
+      crmSubscriberCount--;
+      if (crmSubscriberCount <= 0) {
+        crmSubscriberCount = 0;
+        if (activeCrmChannel) {
+          try {
+            supabase.removeChannel(activeCrmChannel);
+          } catch (e) {
+            // ignore
+          }
+          activeCrmChannel = null;
+        }
+      }
       if (debounceTimer) clearTimeout(debounceTimer);
     };
   }, [queryClient]);

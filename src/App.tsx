@@ -18,6 +18,7 @@ import { LoginPage } from '@/components/auth/LoginPage';
 import { ToastProvider } from '@/context/ToastContext';
 import { ThemeProvider } from '@/lib/theme';
 import { Navbar } from '@/components/layout/Navbar';
+import { ErrorBoundary } from '@/components/common/ErrorBoundary';
 import { getCurrentUser, logoutAdmin, type AuthUser } from '@/lib/auth';
 import { cn } from '@/lib/utils';
 import type { MetaSettings, AutomationSettings, Contact } from '@/types/database';
@@ -260,119 +261,141 @@ export function App() {
 
             {visitedTabs.has('dashboard') && (
               <div className={cn("flex-1 min-h-0 w-full flex flex-col min-w-0", activeTab === 'dashboard' ? "flex" : "hidden")}>
-                <AnalyticsDashboardView
-                  onOpenChat={(contactId) => {
-                    if (contactId) setChatContactId(contactId);
-                    setActiveTab('chat');
-                  }}
-                  onOpenLead={(leadId) => {
-                    handleOpenCrmLeadById(leadId);
-                  }}
-                  onOpenVoice={() => setActiveTab('voice')}
-                  onOpenFollowups={() => setActiveTab('followups')}
-                  onOpenKanban={() => setActiveTab('crm')}
-                />
+                <ErrorBoundary fallbackTitle="Dashboard Error">
+                  <AnalyticsDashboardView
+                    onOpenChat={(contactId) => {
+                      if (contactId) setChatContactId(contactId);
+                      setActiveTab('chat');
+                    }}
+                    onOpenLead={(leadId) => {
+                      handleOpenCrmLeadById(leadId);
+                    }}
+                    onOpenVoice={() => setActiveTab('voice')}
+                    onOpenFollowups={() => setActiveTab('followups')}
+                    onOpenKanban={() => setActiveTab('crm')}
+                  />
+                </ErrorBoundary>
               </div>
             )}
 
             {visitedTabs.has('chat') && (
               <div className={cn("flex-1 min-h-0 w-full flex flex-col min-w-0", activeTab === 'chat' ? "flex" : "hidden")}>
-                <ChatView
-                  selectedContactId={chatContactId}
-                  onOpenCrmLead={handleOpenCrmLead}
-                  onOpenTemplateModal={handleOpenTemplateModal}
-                />
+                <ErrorBoundary fallbackTitle="Live Chat Error">
+                  <ChatView
+                    selectedContactId={chatContactId}
+                    onOpenCrmLead={handleOpenCrmLead}
+                    onOpenTemplateModal={handleOpenTemplateModal}
+                  />
+                </ErrorBoundary>
               </div>
             )}
 
             {visitedTabs.has('templates') && (
               <div className={cn("flex-1 min-h-0 w-full flex flex-col min-w-0", activeTab === 'templates' ? "flex" : "hidden")}>
-                <TemplatesManagerView
-                  onTestSendTemplate={(_tplName) => {
-                    setActiveTab('chat');
-                  }}
-                  onOpenSettings={() => setActiveTab('settings')}
-                />
+                <ErrorBoundary fallbackTitle="Templates Manager Error">
+                  <TemplatesManagerView
+                    onTestSendTemplate={(_tplName) => {
+                      setActiveTab('chat');
+                    }}
+                    onOpenSettings={() => setActiveTab('settings')}
+                  />
+                </ErrorBoundary>
               </div>
             )}
 
             {visitedTabs.has('crm') && (
               <div className={cn("flex-1 min-h-0 w-full flex flex-col min-w-0", activeTab === 'crm' ? "flex" : "hidden")}>
-                <CrmKanban
-                  onOpenChat={(contactId) => {
-                    setChatContactId(contactId);
-                    setActiveTab('chat');
-                  }}
-                  highlightContactId={crmContactId}
-                  highlightLeadId={crmLeadId}
-                  onOpenTemplateModal={handleOpenTemplateModal}
-                  currentUser={currentUser}
-                />
+                <ErrorBoundary fallbackTitle="CRM Pipeline Error">
+                  <CrmKanban
+                    onOpenChat={(contactId) => {
+                      setChatContactId(contactId);
+                      setActiveTab('chat');
+                    }}
+                    highlightContactId={crmContactId}
+                    highlightLeadId={crmLeadId}
+                    onOpenTemplateModal={handleOpenTemplateModal}
+                    currentUser={currentUser}
+                  />
+                </ErrorBoundary>
               </div>
             )}
 
             {visitedTabs.has('analytics') && (
               <div className={cn("flex-1 min-h-0 w-full flex flex-col min-w-0", activeTab === 'analytics' ? "flex" : "hidden")}>
-                <AnalyticsView
-                  onOpenChat={(contactId) => {
-                    setChatContactId(contactId);
-                    setActiveTab('chat');
-                  }}
-                  onOpenLead={(leadId) => {
-                    handleOpenCrmLeadById(leadId);
-                  }}
-                  currentUser={currentUser}
-                />
+                <ErrorBoundary fallbackTitle="Analytics Error">
+                  <AnalyticsView
+                    onOpenChat={(contactId) => {
+                      setChatContactId(contactId);
+                      setActiveTab('chat');
+                    }}
+                    onOpenLead={(leadId) => {
+                      handleOpenCrmLeadById(leadId);
+                    }}
+                    currentUser={currentUser}
+                  />
+                </ErrorBoundary>
               </div>
             )}
 
             {visitedTabs.has('team') && (
               <div className={cn("flex-1 min-h-0 w-full flex flex-col min-w-0 p-4 sm:p-6 md:p-8", activeTab === 'team' ? "flex" : "hidden")}>
-                <SalesTeamView currentUser={currentUser} />
+                <ErrorBoundary fallbackTitle="Sales Team Error">
+                  <SalesTeamView currentUser={currentUser} />
+                </ErrorBoundary>
               </div>
             )}
 
             {visitedTabs.has('followups') && (
               <div className={cn("flex-1 min-h-0 w-full flex flex-col min-w-0", activeTab === 'followups' ? "flex" : "hidden")}>
-                <FollowupsView
-                  onOpenChat={(contactId) => {
-                    setChatContactId(contactId);
-                    setActiveTab('chat');
-                  }}
-                  onOpenLead={handleOpenCrmLeadById}
-                />
+                <ErrorBoundary fallbackTitle="Follow-ups Error">
+                  <FollowupsView
+                    onOpenChat={(contactId) => {
+                      setChatContactId(contactId);
+                      setActiveTab('chat');
+                    }}
+                    onOpenLead={handleOpenCrmLeadById}
+                  />
+                </ErrorBoundary>
               </div>
             )}
 
             {visitedTabs.has('voice') && (
               <div className={cn("flex-1 min-h-0 w-full flex flex-col min-w-0", activeTab === 'voice' ? "flex" : "hidden")}>
-                <ElevenLabsView
-                  onOpenLead={handleOpenCrmLeadById}
-                />
+                <ErrorBoundary fallbackTitle="Voice Dashboard Error">
+                  <ElevenLabsView
+                    onOpenLead={handleOpenCrmLeadById}
+                  />
+                </ErrorBoundary>
               </div>
             )}
 
             {visitedTabs.has('media') && (
               <div className={cn("flex-1 min-h-0 w-full flex flex-col min-w-0", activeTab === 'media' ? "flex" : "hidden")}>
-                <MediaLibraryView />
+                <ErrorBoundary fallbackTitle="Media Library Error">
+                  <MediaLibraryView />
+                </ErrorBoundary>
               </div>
             )}
 
             {visitedTabs.has('automation') && (
               <div className={cn("flex-1 min-h-0 w-full flex flex-col min-w-0", activeTab === 'automation' ? "flex" : "hidden")}>
-                <AutomationHub
-                  automationSettings={automationSettings}
-                  onSettingsUpdated={loadAppState}
-                />
+                <ErrorBoundary fallbackTitle="Automation Hub Error">
+                  <AutomationHub
+                    automationSettings={automationSettings}
+                    onSettingsUpdated={loadAppState}
+                  />
+                </ErrorBoundary>
               </div>
             )}
 
             {visitedTabs.has('settings') && (
               <div className={cn("flex-1 min-h-0 w-full flex flex-col min-w-0", activeTab === 'settings' ? "flex" : "hidden")}>
-                <MetaSettingsModal
-                  metaSettings={metaSettings}
-                  onSettingsUpdated={loadAppState}
-                />
+                <ErrorBoundary fallbackTitle="Settings Error">
+                  <MetaSettingsModal
+                    metaSettings={metaSettings}
+                    onSettingsUpdated={loadAppState}
+                  />
+                </ErrorBoundary>
               </div>
             )}
           </main>
