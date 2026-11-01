@@ -33,6 +33,7 @@ export function App() {
   });
 
   const [currentUser, setCurrentUser] = useState<AuthUser | null>(() => getCurrentUser());
+  const [visitedTabs, setVisitedTabs] = useState<Set<AppTab>>(() => new Set([activeTab]));
 
   useEffect(() => {
     try {
@@ -40,6 +41,12 @@ export function App() {
     } catch (e) {
       // ignore
     }
+    setVisitedTabs(prev => {
+      if (prev.has(activeTab)) return prev;
+      const next = new Set(prev);
+      next.add(activeTab);
+      return next;
+    });
   }, [activeTab]);
   const [metaSettings, setMetaSettings] = useState<MetaSettings | null>(null);
   const [automationSettings, setAutomationSettings] = useState<AutomationSettings | null>(null);
@@ -251,101 +258,123 @@ export function App() {
               onOpenCrmAgent={() => setIsCrmAgentOpen(true)}
             />
 
-            <div className={cn("flex-1 min-h-0 w-full flex flex-col min-w-0", activeTab === 'dashboard' ? "flex" : "hidden")}>
-              <AnalyticsDashboardView
-                onOpenChat={(contactId) => {
-                  if (contactId) setChatContactId(contactId);
-                  setActiveTab('chat');
-                }}
-                onOpenLead={(leadId) => {
-                  handleOpenCrmLeadById(leadId);
-                }}
-                onOpenVoice={() => setActiveTab('voice')}
-                onOpenFollowups={() => setActiveTab('followups')}
-                onOpenKanban={() => setActiveTab('crm')}
-              />
-            </div>
+            {visitedTabs.has('dashboard') && (
+              <div className={cn("flex-1 min-h-0 w-full flex flex-col min-w-0", activeTab === 'dashboard' ? "flex" : "hidden")}>
+                <AnalyticsDashboardView
+                  onOpenChat={(contactId) => {
+                    if (contactId) setChatContactId(contactId);
+                    setActiveTab('chat');
+                  }}
+                  onOpenLead={(leadId) => {
+                    handleOpenCrmLeadById(leadId);
+                  }}
+                  onOpenVoice={() => setActiveTab('voice')}
+                  onOpenFollowups={() => setActiveTab('followups')}
+                  onOpenKanban={() => setActiveTab('crm')}
+                />
+              </div>
+            )}
 
-            <div className={cn("flex-1 min-h-0 w-full flex flex-col min-w-0", activeTab === 'chat' ? "flex" : "hidden")}>
-              <ChatView
-                selectedContactId={chatContactId}
-                onOpenCrmLead={handleOpenCrmLead}
-                onOpenTemplateModal={handleOpenTemplateModal}
-              />
-            </div>
+            {visitedTabs.has('chat') && (
+              <div className={cn("flex-1 min-h-0 w-full flex flex-col min-w-0", activeTab === 'chat' ? "flex" : "hidden")}>
+                <ChatView
+                  selectedContactId={chatContactId}
+                  onOpenCrmLead={handleOpenCrmLead}
+                  onOpenTemplateModal={handleOpenTemplateModal}
+                />
+              </div>
+            )}
 
-            <div className={cn("flex-1 min-h-0 w-full flex flex-col min-w-0", activeTab === 'templates' ? "flex" : "hidden")}>
-              <TemplatesManagerView
-                onTestSendTemplate={(_tplName) => {
-                  setActiveTab('chat');
-                }}
-                onOpenSettings={() => setActiveTab('settings')}
-              />
-            </div>
+            {visitedTabs.has('templates') && (
+              <div className={cn("flex-1 min-h-0 w-full flex flex-col min-w-0", activeTab === 'templates' ? "flex" : "hidden")}>
+                <TemplatesManagerView
+                  onTestSendTemplate={(_tplName) => {
+                    setActiveTab('chat');
+                  }}
+                  onOpenSettings={() => setActiveTab('settings')}
+                />
+              </div>
+            )}
 
-            <div className={cn("flex-1 min-h-0 w-full flex flex-col min-w-0", activeTab === 'crm' ? "flex" : "hidden")}>
-              <CrmKanban
-                onOpenChat={(contactId) => {
-                  setChatContactId(contactId);
-                  setActiveTab('chat');
-                }}
-                highlightContactId={crmContactId}
-                highlightLeadId={crmLeadId}
-                onOpenTemplateModal={handleOpenTemplateModal}
-                currentUser={currentUser}
-              />
-            </div>
+            {visitedTabs.has('crm') && (
+              <div className={cn("flex-1 min-h-0 w-full flex flex-col min-w-0", activeTab === 'crm' ? "flex" : "hidden")}>
+                <CrmKanban
+                  onOpenChat={(contactId) => {
+                    setChatContactId(contactId);
+                    setActiveTab('chat');
+                  }}
+                  highlightContactId={crmContactId}
+                  highlightLeadId={crmLeadId}
+                  onOpenTemplateModal={handleOpenTemplateModal}
+                  currentUser={currentUser}
+                />
+              </div>
+            )}
 
-            <div className={cn("flex-1 min-h-0 w-full flex flex-col min-w-0", activeTab === 'analytics' ? "flex" : "hidden")}>
-              <AnalyticsView
-                onOpenChat={(contactId) => {
-                  setChatContactId(contactId);
-                  setActiveTab('chat');
-                }}
-                onOpenLead={(leadId) => {
-                  handleOpenCrmLeadById(leadId);
-                }}
-                currentUser={currentUser}
-              />
-            </div>
+            {visitedTabs.has('analytics') && (
+              <div className={cn("flex-1 min-h-0 w-full flex flex-col min-w-0", activeTab === 'analytics' ? "flex" : "hidden")}>
+                <AnalyticsView
+                  onOpenChat={(contactId) => {
+                    setChatContactId(contactId);
+                    setActiveTab('chat');
+                  }}
+                  onOpenLead={(leadId) => {
+                    handleOpenCrmLeadById(leadId);
+                  }}
+                  currentUser={currentUser}
+                />
+              </div>
+            )}
 
-            <div className={cn("flex-1 min-h-0 w-full flex flex-col min-w-0 p-4 sm:p-6 md:p-8", activeTab === 'team' ? "flex" : "hidden")}>
-              <SalesTeamView currentUser={currentUser} />
-            </div>
+            {visitedTabs.has('team') && (
+              <div className={cn("flex-1 min-h-0 w-full flex flex-col min-w-0 p-4 sm:p-6 md:p-8", activeTab === 'team' ? "flex" : "hidden")}>
+                <SalesTeamView currentUser={currentUser} />
+              </div>
+            )}
 
-            <div className={cn("flex-1 min-h-0 w-full flex flex-col min-w-0", activeTab === 'followups' ? "flex" : "hidden")}>
-              <FollowupsView
-                onOpenChat={(contactId) => {
-                  setChatContactId(contactId);
-                  setActiveTab('chat');
-                }}
-                onOpenLead={handleOpenCrmLeadById}
-              />
-            </div>
+            {visitedTabs.has('followups') && (
+              <div className={cn("flex-1 min-h-0 w-full flex flex-col min-w-0", activeTab === 'followups' ? "flex" : "hidden")}>
+                <FollowupsView
+                  onOpenChat={(contactId) => {
+                    setChatContactId(contactId);
+                    setActiveTab('chat');
+                  }}
+                  onOpenLead={handleOpenCrmLeadById}
+                />
+              </div>
+            )}
 
-            <div className={cn("flex-1 min-h-0 w-full flex flex-col min-w-0", activeTab === 'voice' ? "flex" : "hidden")}>
-              <ElevenLabsView
-                onOpenLead={handleOpenCrmLeadById}
-              />
-            </div>
+            {visitedTabs.has('voice') && (
+              <div className={cn("flex-1 min-h-0 w-full flex flex-col min-w-0", activeTab === 'voice' ? "flex" : "hidden")}>
+                <ElevenLabsView
+                  onOpenLead={handleOpenCrmLeadById}
+                />
+              </div>
+            )}
 
-            <div className={cn("flex-1 min-h-0 w-full flex flex-col min-w-0", activeTab === 'media' ? "flex" : "hidden")}>
-              <MediaLibraryView />
-            </div>
+            {visitedTabs.has('media') && (
+              <div className={cn("flex-1 min-h-0 w-full flex flex-col min-w-0", activeTab === 'media' ? "flex" : "hidden")}>
+                <MediaLibraryView />
+              </div>
+            )}
 
-            <div className={cn("flex-1 min-h-0 w-full flex flex-col min-w-0", activeTab === 'automation' ? "flex" : "hidden")}>
-              <AutomationHub
-                automationSettings={automationSettings}
-                onSettingsUpdated={loadAppState}
-              />
-            </div>
+            {visitedTabs.has('automation') && (
+              <div className={cn("flex-1 min-h-0 w-full flex flex-col min-w-0", activeTab === 'automation' ? "flex" : "hidden")}>
+                <AutomationHub
+                  automationSettings={automationSettings}
+                  onSettingsUpdated={loadAppState}
+                />
+              </div>
+            )}
 
-            <div className={cn("flex-1 min-h-0 w-full flex flex-col min-w-0", activeTab === 'settings' ? "flex" : "hidden")}>
-              <MetaSettingsModal
-                metaSettings={metaSettings}
-                onSettingsUpdated={loadAppState}
-              />
-            </div>
+            {visitedTabs.has('settings') && (
+              <div className={cn("flex-1 min-h-0 w-full flex flex-col min-w-0", activeTab === 'settings' ? "flex" : "hidden")}>
+                <MetaSettingsModal
+                  metaSettings={metaSettings}
+                  onSettingsUpdated={loadAppState}
+                />
+              </div>
+            )}
           </main>
 
           {/* Template Sender Modal */}

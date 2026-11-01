@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { 
   X, 
   Search, 
@@ -8,8 +8,7 @@ import {
   FolderArchive
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { getAutomationApiUrl } from '@/lib/supabase';
-import type { MediaItem } from '@/components/media/MediaLibraryView';
+import { useMediaList, type MediaItem } from '@/hooks/useMediaData';
 
 interface MediaPickerModalProps {
   isOpen: boolean;
@@ -22,39 +21,9 @@ export const MediaPickerModal: React.FC<MediaPickerModalProps> = ({
   onClose,
   onSelect,
 }) => {
-  const [mediaList, setMediaList] = useState<MediaItem[]>([]);
-  const [isLoading, setIsLoading] = useState(false);
+  const { data: mediaList = [], isLoading, refetch: fetchMedia } = useMediaList();
   const [searchQuery, setSearchQuery] = useState('');
   const [filterType, setFilterType] = useState<'all' | 'image' | 'document' | 'video'>('all');
-
-  const fetchMedia = async () => {
-    try {
-      setIsLoading(true);
-      const res = await fetch(getAutomationApiUrl(), {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${import.meta.env.VITE_SUPABASE_ANON_KEY}`,
-        },
-        body: JSON.stringify({ action: 'list_media' }),
-      });
-
-      const data = await res.json();
-      if (res.ok && data.success) {
-        setMediaList(data.media || []);
-      }
-    } catch (err) {
-      console.error('Error fetching media in picker:', err);
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    if (isOpen) {
-      fetchMedia();
-    }
-  }, [isOpen]);
 
   if (!isOpen) return null;
 

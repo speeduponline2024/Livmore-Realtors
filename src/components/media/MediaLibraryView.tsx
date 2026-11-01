@@ -19,20 +19,16 @@ import { cn } from '@/lib/utils';
 import { useToast } from '@/context/ToastContext';
 import { ConfirmationModal } from '@/components/ui/ConfirmationModal';
 import { supabase, getAutomationApiUrl } from '@/lib/supabase';
-
-export interface MediaItem {
-  id: string;
-  name: string;
-  full_path: string;
-  url: string;
-  size: number;
-  type: string;
-  created_at: string;
-}
+import { useQueryClient } from '@tanstack/react-query';
+import { useMediaList, MEDIA_QUERY_KEYS, type MediaItem } from '@/hooks/useMediaData';
+export type { MediaItem };
 
 export const MediaLibraryView: React.FC = () => {
-  const [mediaList, setMediaList] = useState<MediaItem[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
+  const queryClient = useQueryClient();
+  const { data: mediaList = [], isLoading: isMediaLoading, refetch: refetchMedia } = useMediaList();
+  const [isManualRefreshing, setIsManualRefreshing] = useState(false);
+  const isLoading = (isMediaLoading && mediaList.length === 0) || isManualRefreshing;
+
   const [searchQuery, setSearchQuery] = useState('');
   const [filterType, setFilterType] = useState<'all' | 'image' | 'document' | 'video' | 'audio'>('all');
   const [isUploading, setIsUploading] = useState(false);
@@ -45,34 +41,16 @@ export const MediaLibraryView: React.FC = () => {
   const { success: toastSuccess, error: toastError, info: toastInfo } = useToast();
 
   const fetchMedia = async () => {
+    setIsManualRefreshing(true);
     try {
-      setIsLoading(true);
-      const res = await fetch(getAutomationApiUrl(), {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${import.meta.env.VITE_SUPABASE_ANON_KEY}`,
-        },
-        body: JSON.stringify({ action: 'list_media' }),
-      });
-
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        throw new Error(data.error || 'Failed to list media');
-      }
-
-      setMediaList(data.media || []);
+      await refetchMedia();
     } catch (err: unknown) {
       console.error('Error fetching media:', err);
       toastError('Failed to load media', err instanceof Error ? err.message : 'Please check your connection.');
     } finally {
-      setIsLoading(false);
+      setIsManualRefreshing(false);
     }
   };
-
-  useEffect(() => {
-    fetchMedia();
-  }, []);
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
@@ -115,7 +93,7 @@ export const MediaLibraryView: React.FC = () => {
 
     if (successCount > 0) {
       toastSuccess('Upload Complete', `Successfully uploaded ${successCount} file(s) to Media Library.`);
-      fetchMedia();
+      queryClient.invalidateQueries({ queryKey: MEDIA_QUERY_KEYS.list });
     }
   };
 
@@ -150,7 +128,7 @@ export const MediaLibraryView: React.FC = () => {
 
       toastSuccess('Media Deleted', `Removed "${itemToDelete.name}" from library.`);
       setItemToDelete(null);
-      fetchMedia();
+      queryClient.invalidateQueries({ queryKey: MEDIA_QUERY_KEYS.list });
     } catch (err: unknown) {
       console.error('Delete error:', err);
       toastError('Delete Failed', err instanceof Error ? err.message : 'Could not delete file.');
