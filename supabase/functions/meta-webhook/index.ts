@@ -5,6 +5,21 @@ const corsHeaders = {
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
 };
 
+const ALLOWED_DB_MESSAGE_TYPES = new Set([
+  "text",
+  "template",
+  "image",
+  "video",
+  "audio",
+  "document",
+  "interactive",
+  "location",
+  "contacts",
+  "reaction",
+  "button",
+  "sticker",
+]);
+
 let chatBucketReady = false;
 
 // Ensure storage bucket exists for permanent media storage
@@ -445,6 +460,7 @@ Deno.serve(async (req: Request) => {
           if (!contact) continue;
 
           // Determine message type and text body
+          const isUnsupported = msg.type === "unsupported";
           let body = "";
           let mediaUrl: string | null = null;
           let mediaType: string | null = null;
@@ -604,9 +620,52 @@ Deno.serve(async (req: Request) => {
           } else if (msg.type === "reaction") {
             body = `Reaction: ${msg.reaction?.emoji || "❤️"}`;
             messageType = "reaction";
+          } else if (isUnsupported) {
+            body = "⚠️ [Unsupported WhatsApp Message: View-once media, live location, poll, or forwarded format not supported by WhatsApp Business API]";
+            messageType = "text";
           } else {
             body = `[${msg.type || "Message"}]`;
-            messageType = msg.type || "text";
+            messageType = ALLOWED_DB_MESSAGE_TYPES.has(msg.type) ? msg.type : "text";
+          }
+
+          // Strict fallback: ensure messageType matches database constraint
+          if (!ALLOWED_DB_MESSAGE_TYPES.has(messageType)) {
+            messageType = "text";
+          }
+
+          // Check if an unsupported explanation was already dispatched in the last 24h to avoid repetitive loops
+          let skipAiForwarding = false;
+          if (isUnsupported) {
+            try {
+              const { data: recentOutbound } = await supabase
+                .from("messages")
+                .select("id, body, created_at")
+                .eq("contact_id", contact.id)
+                .eq("direction", "outbound")
+                .order("created_at", { ascending: false })
+                .limit(5);
+
+              if (recentOutbound && recentOutbound.length > 0) {
+                const nowMs = Date.now();
+                const hasRecentNotice = recentOutbound.some((m: any) => {
+                  const b = (m.body || "").toLowerCase();
+                  const isExplanation =
+                    b.includes("unable to view") ||
+                    b.includes("unsupported") ||
+                    b.includes("resend it as text");
+                  if (!isExplanation) return false;
+                  const ageHours = (nowMs - new Date(m.created_at).getTime()) / (1000 * 60 * 60);
+                  return ageHours < 24;
+                });
+
+                if (hasRecentNotice) {
+                  console.log(`[meta-webhook] Skipping AI response for contact ${contact.phone_number} (unsupported explanation already sent in last 24h)`);
+                  skipAiForwarding = true;
+                }
+              }
+            } catch (checkErr) {
+              console.error("[meta-webhook] Error checking recent outbound messages:", checkErr);
+            }
           }
 
           // 2. Upsert Conversation (24h window reset)
@@ -743,9 +802,11 @@ Deno.serve(async (req: Request) => {
             leadId = createdLead?.id;
           }
 
-          // 5. Asynchronously forward to external n8n / automation webhook (ONLY if AI mode is active)
+          // 5. Asynchronously forward to external n8n / automation webhook (ONLY if AI mode is active and not rate-limited)
           if (convAgentMode === "human") {
             console.log(`[Human Mode Active] Skipping outbound webhook dispatch for contact ${contact.id} (${fromPhone})`);
+          } else if (skipAiForwarding) {
+            console.log(`[Rate Limited] Skipping outbound webhook dispatch for contact ${contact.id} (${fromPhone}) - explanation already sent recently`);
           } else {
             const { data: autoSettings } = await supabase
               .from("automation_settings")
@@ -777,6 +838,7 @@ Deno.serve(async (req: Request) => {
                       transcript: audioTranscript || null,
                       ai_analysis: imageAnalysis || null,
                       timestamp: msg.timestamp,
+                      is_unsupported: isUnsupported,
                     },
                   }),
                 }).catch((e: Error) => console.error("Error forwarding to n8n webhook:", e));

@@ -1155,6 +1155,21 @@ export const ChatView: React.FC<ChatViewProps> = ({
                             );
                           }
 
+                          // 3. Unsupported WhatsApp Message (View-once media, live location, poll, etc.)
+                          if (msg.body.includes('Unsupported WhatsApp Message') || msg.body.includes('[Unsupported Message:')) {
+                            return (
+                              <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/25 text-xs text-amber-900 dark:text-amber-200">
+                                <div className="flex items-center gap-1.5 font-bold text-amber-800 dark:text-amber-400 text-[11px] mb-1">
+                                  <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                                  <span>Unsupported WhatsApp Format</span>
+                                </div>
+                                <p className="leading-relaxed font-normal text-slate-700 dark:text-slate-300">
+                                  Customer sent a view-once photo/video, live location, poll, or format not supported by the WhatsApp Business API.
+                                </p>
+                              </div>
+                            );
+                          }
+
                           const displayBody = isTemplate
                             ? renderTemplateMessageBody(msg.body, msg.template_name, msg.template_data, templates)
                             : msg.body;
