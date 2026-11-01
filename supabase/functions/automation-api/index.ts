@@ -2615,6 +2615,7 @@ Deno.serve(async (req: Request) => {
 
       // 2. Resolve body variables & components
       let resolvedComponents: Array<Record<string, unknown>> = Array.isArray(components) && components.length > 0 ? [...components] : [];
+      let rawVars: any = body.variables || body.params || body.parameters || null;
 
       if (resolvedComponents.length === 0) {
         // Build components automatically from variables and locked media
@@ -2658,7 +2659,9 @@ Deno.serve(async (req: Request) => {
         }
 
         // B. Body Component with dynamic variable tokens
-        let rawVars = body.variables || body.params || body.parameters || null;
+        if (!rawVars) {
+          rawVars = body.variables || body.params || body.parameters || null;
+        }
 
         const isBlankValue = (val: unknown): boolean => {
           if (val === null || val === undefined) return true;
@@ -3140,7 +3143,7 @@ Deno.serve(async (req: Request) => {
         metaSettings?.waba_id,
         metaSettings?.access_token,
         template_name,
-        body.variables || null,
+        rawVars || body.variables || null,
         renderedBodyText
       );
       const n8nTplContent = `Template Name - ${template_name}\nTemplate Message - ${fullTemplateText}`;
