@@ -15,7 +15,8 @@ import {
   ExternalLink,
   MessageSquare,
   CheckCircle2,
-  Clock
+  Clock,
+  RotateCcw
 } from 'lucide-react';
 import { formatPhoneNumber, cn } from '@/lib/utils';
 import { supabase, getAutomationApiUrl } from '@/lib/supabase';
@@ -51,6 +52,7 @@ export const TemplateModal: React.FC<TemplateModalProps> = ({
   const [templates, setTemplates] = useState<StoredTemplate[]>(() => getLocalTemplates());
   const [selectedTemplateName, setSelectedTemplateName] = useState<string>('');
   const [paramValues, setParamValues] = useState<Record<string, string>>({});
+  const [defaultParamValues, setDefaultParamValues] = useState<Record<string, string>>({});
   const [isSending, setIsSending] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -101,6 +103,7 @@ export const TemplateModal: React.FC<TemplateModalProps> = ({
     });
 
     setParamValues(initial);
+    setDefaultParamValues(initial);
 
     // Apply locked header media if mapped with valid HTTP URL
     if (tplMapping?.header_media_url && isValidHttpUrl(tplMapping.header_media_url)) {
@@ -429,17 +432,17 @@ export const TemplateModal: React.FC<TemplateModalProps> = ({
                   </div>
                 )}
 
-                {/* Auto-Mapped Variables from Template Mapping Configuration */}
+                {/* Auto-Mapped & Editable Variables */}
                 <div className="space-y-3">
                   <div className="flex items-center justify-between">
                     <div className="flex items-center space-x-1.5">
                       <Sparkles className="w-3.5 h-3.5 text-primary" />
                       <label className="text-xs font-semibold text-foreground">
-                        Auto-Mapped Variables
+                        Template Variables
                       </label>
                     </div>
-                    <span className="text-[10px] text-emerald-500 font-medium bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/20">
-                      Resolved from Template Mapping
+                    <span className="text-[10px] text-muted-foreground font-medium">
+                      Auto-filled • Editable before sending
                     </span>
                   </div>
 
@@ -448,11 +451,13 @@ export const TemplateModal: React.FC<TemplateModalProps> = ({
                       This template has no dynamic variable tokens.
                     </div>
                   ) : (
-                    <div className="space-y-2">
+                    <div className="space-y-2.5">
                       {Object.keys(paramValues)
                         .sort((a, b) => parseInt(a, 10) - parseInt(b, 10))
                         .map((varId) => {
-                          const val = paramValues[varId];
+                          const val = paramValues[varId] ?? '';
+                          const defaultVal = defaultParamValues[varId] ?? '';
+                          const isModified = defaultVal !== '' && val !== defaultVal;
                           const tplMapping = mappings[currentTemplate.name];
                           const mappedField = tplMapping?.variable_mappings?.[varId];
                           const fallback = tplMapping?.fallback_values?.[varId];
@@ -460,48 +465,80 @@ export const TemplateModal: React.FC<TemplateModalProps> = ({
 
                           const fieldLabel = mappedField
                             ? (mappedField.startsWith('static:') ? `Static: "${mappedField.slice(7)}"` : mappedField.replace(/_/g, ' '))
-                            : (varId === '1' ? 'First Name (Default)' : `Variable {{${varId}}}`);
+                            : (varId === '1' ? 'Customer Name' : `Variable {{${varId}}}`);
 
                           return (
                             <div
                               key={varId}
-                              className="p-2.5 bg-muted/30 border border-border rounded-xl flex items-center justify-between gap-3 text-xs"
+                              className="p-3 bg-muted/25 border border-border rounded-xl space-y-2 text-xs shadow-2xs transition-all hover:border-primary/30"
                             >
-                              <div className="flex items-center space-x-2 min-w-0">
-                                <span className="px-1.5 py-0.5 rounded bg-primary/10 text-primary font-mono text-[10px] font-bold shrink-0">
-                                  {`{{${varId}}}`}
-                                </span>
-                                <div className="min-w-0">
-                                  <p className="font-semibold text-foreground text-[11px] capitalize truncate">
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="flex items-center space-x-2 min-w-0">
+                                  <span className="px-1.5 py-0.5 rounded bg-primary/10 text-primary font-mono text-[10px] font-bold shrink-0">
+                                    {`{{${varId}}}`}
+                                  </span>
+                                  <span className="font-semibold text-foreground text-xs capitalize truncate">
                                     {fieldLabel}
-                                  </p>
-                                  <p className="text-[10px] text-muted-foreground truncate">
-                                    {resolution.isFallback ? (
-                                      <span className="text-amber-600 dark:text-amber-400 font-medium">
-                                        Empty on lead • Using Fallback: &quot;{val || fallback || 'N/A'}&quot;
+                                  </span>
+                                </div>
+
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  {isModified ? (
+                                    <>
+                                      <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-blue-500/10 text-blue-600 dark:text-blue-400 font-bold border border-blue-500/25">
+                                        Custom Value
                                       </span>
-                                    ) : val ? (
-                                      `From Lead: "${val}"`
-                                    ) : (
-                                      <span className="text-destructive font-medium">⚠️ Missing value &amp; fallback</span>
-                                    )}
-                                  </p>
+                                      <button
+                                        type="button"
+                                        onClick={() => setParamValues(prev => ({ ...prev, [varId]: defaultVal }))}
+                                        className="text-[10px] text-muted-foreground hover:text-foreground flex items-center gap-1 hover:underline cursor-pointer transition-colors"
+                                        title={`Reset back to default (${defaultVal || 'fallback'})`}
+                                      >
+                                        <RotateCcw className="w-2.5 h-2.5" />
+                                        <span>Reset</span>
+                                      </button>
+                                    </>
+                                  ) : resolution.isFallback ? (
+                                    <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-amber-500/10 text-amber-600 dark:text-amber-400 font-bold border border-amber-500/25">
+                                      Fallback Default
+                                    </span>
+                                  ) : val ? (
+                                    <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-semibold border border-emerald-500/25">
+                                      From Lead
+                                    </span>
+                                  ) : (
+                                    <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-destructive/10 text-destructive font-semibold border border-destructive/25">
+                                      Missing
+                                    </span>
+                                  )}
                                 </div>
                               </div>
 
-                              {resolution.isFallback ? (
-                                <span className="shrink-0 text-[10px] px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-600 dark:text-amber-400 font-bold border border-amber-500/20">
-                                  Using Fallback
+                              {/* Editable Input Box */}
+                              <div className="relative">
+                                <input
+                                  type="text"
+                                  value={val}
+                                  onChange={(e) => {
+                                    const typed = e.target.value;
+                                    setParamValues(prev => ({ ...prev, [varId]: typed }));
+                                  }}
+                                  placeholder={`Type custom value for {{${varId}}} (or leave auto-mapped)...`}
+                                  className="w-full px-3 py-1.5 bg-background border border-border rounded-lg text-xs text-foreground placeholder:text-muted-foreground focus:outline-hidden focus:ring-1 focus:ring-primary focus:border-primary transition-all font-medium"
+                                />
+                              </div>
+
+                              {/* Mapping Metadata Footnote */}
+                              <div className="flex items-center justify-between text-[10px] text-muted-foreground px-0.5">
+                                <span className="truncate">
+                                  Lead Field: <span className="text-foreground/80 font-mono font-medium">{mappedField || 'None'}</span>
                                 </span>
-                              ) : val ? (
-                                <span className="shrink-0 text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-semibold border border-emerald-500/20">
-                                  From Lead
-                                </span>
-                              ) : (
-                                <span className="shrink-0 text-[10px] px-2 py-0.5 rounded-full bg-destructive/10 text-destructive font-semibold border border-destructive/20">
-                                  Missing
-                                </span>
-                              )}
+                                {fallback && (
+                                  <span className="truncate text-right shrink-0">
+                                    Fallback: <span className="italic font-medium">&quot;{fallback}&quot;</span>
+                                  </span>
+                                )}
+                              </div>
                             </div>
                           );
                         })}

@@ -1090,20 +1090,26 @@ export const LeadProfileModal: React.FC<LeadProfileModalProps> = ({
       <div className="bg-background/95 backdrop-blur-xl rounded-2xl shadow-2xl border border-border w-[94vw] max-w-[1780px] h-[92vh] overflow-hidden flex flex-col animate-in fade-in zoom-in-95 duration-150 text-foreground">
         
         {/* Modal Header: Title, Phone, Priority, Stage Dropdown & Close */}
-        <div className="relative z-30 px-6 py-3.5 border-b border-border flex items-center justify-between bg-card/70 shrink-0 backdrop-blur-md">
+        <div className="relative z-30 px-5 py-2.5 border-b border-border flex items-center justify-between gap-3 bg-card/70 shrink-0 backdrop-blur-md">
           {/* Left Profile Info */}
-          <div className="flex items-center space-x-3.5">
-            <div className="w-11 h-11 rounded-2xl bg-primary text-primary-foreground flex items-center justify-center font-semibold text-sm shadow-sm shrink-0">
+          <div className="flex items-center space-x-3 min-w-0 flex-1 max-w-[420px]">
+            <div className="w-10 h-10 rounded-xl bg-primary text-primary-foreground flex items-center justify-center font-bold text-sm shadow-sm shrink-0">
               {currentLead.contact?.name ? currentLead.contact.name.slice(0, 2).toUpperCase() : "LD"}
             </div>
-            <div>
-              <div className="flex items-center space-x-2">
-                <h2 className="text-xl md:text-2xl font-display font-semibold text-foreground tracking-tight">
-                  {currentLead.contact?.name || currentLead.title}
-                </h2>
+            <div className="min-w-0 flex-1">
+              <h2 
+                className="text-base sm:text-lg font-display font-bold text-foreground tracking-tight truncate"
+                title={currentLead.contact?.name || currentLead.title}
+              >
+                {currentLead.contact?.name || currentLead.title}
+              </h2>
+              <div className="flex items-center gap-1.5 mt-0.5 text-xs text-muted-foreground flex-wrap">
+                <span className="font-medium text-[11px] text-muted-foreground shrink-0">
+                  {formatPhoneNumber(currentLead.contact?.phone_number || '')}
+                </span>
                 <span
                   className={cn(
-                    "text-[10px] font-bold uppercase px-2 py-0.5 rounded-md",
+                    "text-[9px] font-bold uppercase px-1.5 py-0.2 rounded-md shrink-0",
                     currentLead.priority === 'urgent' ? "border border-destructive/40 bg-destructive/10 text-destructive" :
                     currentLead.priority === 'high' ? "border border-warning/40 bg-warning/10 text-warning" :
                     "border border-border bg-muted/60 text-muted-foreground"
@@ -1113,7 +1119,7 @@ export const LeadProfileModal: React.FC<LeadProfileModalProps> = ({
                 </span>
                 {currentStage && currentStageStyle && (
                   <span
-                    className="text-[10px] font-bold px-2 py-0.5 rounded-md border border-border bg-card text-foreground flex items-center space-x-1"
+                    className="text-[9px] font-bold px-1.5 py-0.2 rounded-md border border-border bg-card text-foreground flex items-center space-x-1 shrink-0"
                   >
                     <span
                       className="w-1.5 h-1.5 rounded-full"
@@ -1123,14 +1129,11 @@ export const LeadProfileModal: React.FC<LeadProfileModalProps> = ({
                   </span>
                 )}
               </div>
-              <p className="text-xs text-muted-foreground font-medium mt-0.5">
-                {formatPhoneNumber(currentLead.contact?.phone_number || '')}
-              </p>
             </div>
           </div>
 
           {/* Right: ElevenLabs Call Trigger, Priority Selector, Pipeline Stage & Close */}
-          <div className="flex items-center space-x-3">
+          <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end">
             {currentLead.contact?.phone_number && (
               <>
                 {/* 24h Auto Follow-up Toggle Button */}
@@ -1139,7 +1142,7 @@ export const LeadProfileModal: React.FC<LeadProfileModalProps> = ({
                   onClick={handleToggle24hFollowup}
                   disabled={isToggling24hFollowup}
                   className={cn(
-                    "flex items-center space-x-1.5 px-3 py-1.5 border rounded-xl text-xs font-semibold transition-all cursor-pointer",
+                    "flex items-center space-x-1.5 px-2.5 py-1.5 border rounded-xl text-xs font-semibold transition-all cursor-pointer shrink-0",
                     isFollowupDisabled
                       ? "bg-rose-500/15 hover:bg-rose-500/25 text-rose-500 border-rose-500/30"
                       : "bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-500 border-emerald-500/30"
@@ -1147,46 +1150,46 @@ export const LeadProfileModal: React.FC<LeadProfileModalProps> = ({
                   title={isFollowupDisabled ? "24-hour Auto Follow-up is disabled for this number. Click to Turn ON." : "24-hour Auto Follow-up is active. Click to Turn OFF."}
                 >
                   {isToggling24hFollowup ? (
-                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                    <RefreshCw className="w-3 h-3 animate-spin" />
                   ) : isFollowupDisabled ? (
-                    <Ban className="w-3.5 h-3.5" />
+                    <Ban className="w-3 h-3" />
                   ) : (
-                    <Power className="w-3.5 h-3.5" />
+                    <Power className="w-3 h-3" />
                   )}
-                  <span>{isFollowupDisabled ? '24h Auto: OFF' : '24h Auto: ON'}</span>
+                  <span className="whitespace-nowrap">{isFollowupDisabled ? '24h Auto: OFF' : '24h Auto: ON'}</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={handleTriggerManualFollowup}
                   disabled={isTriggeringFollowup}
-                  className="flex items-center space-x-1.5 px-3 py-1.5 bg-violet/15 hover:bg-violet/25 text-violet border border-violet/30 rounded-xl text-xs font-semibold transition-all disabled:opacity-50 cursor-pointer"
+                  className="flex items-center space-x-1.5 px-2.5 py-1.5 bg-violet/15 hover:bg-violet/25 text-violet border border-violet/30 rounded-xl text-xs font-semibold transition-all disabled:opacity-50 cursor-pointer shrink-0"
                   title="Send full conversation transcript, call history, and lead context to Follow-up AI Agent"
                 >
-                  <Zap className={cn("w-3.5 h-3.5", isTriggeringFollowup && "animate-spin text-violet")} />
-                  <span>{isTriggeringFollowup ? 'Sending Data...' : 'Trigger Follow-up'}</span>
+                  <Zap className={cn("w-3 h-3", isTriggeringFollowup && "animate-spin text-violet")} />
+                  <span className="whitespace-nowrap">{isTriggeringFollowup ? 'Sending...' : 'Trigger Follow-up'}</span>
                 </button>
 
                 <button
                   onClick={handleTriggerCallForLead}
                   disabled={isTriggeringCall}
-                  className="flex items-center space-x-2 px-3.5 py-1.5 bg-primary text-primary-foreground shadow-[0_0_20px_var(--primary-glow)] hover:bg-primary/85 rounded-xl text-xs font-semibold transition-all disabled:opacity-50 cursor-pointer"
+                  className="flex items-center space-x-1.5 px-3 py-1.5 bg-primary text-primary-foreground shadow-[0_0_20px_var(--primary-glow)] hover:bg-primary/85 rounded-xl text-xs font-semibold transition-all disabled:opacity-50 cursor-pointer shrink-0"
                   title={`Place Outbound AI Call via ElevenLabs to ${formatPhoneNumber(currentLead.contact.phone_number)}`}
                 >
                   <PhoneCall className={cn("w-3.5 h-3.5", isTriggeringCall && "animate-bounce")} />
-                  <span>{isTriggeringCall ? 'Calling Lead...' : 'Call with ElevenLabs AI'}</span>
+                  <span className="whitespace-nowrap">{isTriggeringCall ? 'Calling...' : 'Call with ElevenLabs AI'}</span>
                 </button>
               </>
             )}
 
             {/* Priority Selector */}
-            <div className="flex items-center space-x-1.5">
-              <span className="text-xs font-medium text-muted-foreground">Priority:</span>
-              <div className="w-44">
+            <div className="flex items-center space-x-1 shrink-0">
+              <span className="text-[11px] font-medium text-muted-foreground hidden sm:inline">Priority:</span>
+              <div className="w-32 sm:w-36">
                 <CustomSelect
                   value={editPriority || currentLead.priority || 'medium'}
                   menuHeader="Lead Priority"
-                  menuWidth="w-56"
+                  menuWidth="w-52"
                   align="right"
                   onChange={handleUpdatePriority}
                   options={[
@@ -1224,13 +1227,13 @@ export const LeadProfileModal: React.FC<LeadProfileModalProps> = ({
             </div>
 
             {/* Pipeline Stage Selector */}
-            <div className="flex items-center space-x-2">
-              <span className="text-xs font-medium text-muted-foreground">Pipeline Stage:</span>
-              <div className="w-56">
+            <div className="flex items-center space-x-1 shrink-0">
+              <span className="text-[11px] font-medium text-muted-foreground hidden sm:inline">Stage:</span>
+              <div className="w-40 sm:w-48">
                 <CustomSelect
                   value={currentLead.stage_id || ''}
                   menuHeader="Pipeline Stage"
-                  menuWidth="w-64"
+                  menuWidth="w-60"
                   align="right"
                   onChange={handleMoveStage}
                   options={stages.map((st) => {
@@ -1661,6 +1664,18 @@ export const LeadProfileModal: React.FC<LeadProfileModalProps> = ({
               </div>
 
               <div className="flex items-center space-x-2">
+                {currentLead.contact && onOpenTemplateModal && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenTemplateModal(currentLead.contact!)}
+                    className="flex items-center gap-1 px-2 py-0.5 bg-primary/10 hover:bg-primary/20 text-primary border border-primary/25 rounded-md text-[10px] font-bold transition-all cursor-pointer shadow-2xs"
+                    title="Send Pre-Approved WhatsApp Template (Available 24/7)"
+                  >
+                    <Sparkles className="w-3 h-3 text-primary" />
+                    <span>Send Template</span>
+                  </button>
+                )}
+
                 {/* AI Agent vs Human Mode Switcher */}
                 <div className="flex items-center bg-muted/60 p-0.5 rounded-lg border border-border shadow-xs">
                   <button
@@ -2052,6 +2067,18 @@ export const LeadProfileModal: React.FC<LeadProfileModalProps> = ({
                     </div>
                   )}
                 </div>
+
+                {/* Permanent WhatsApp Template Picker Button (Always available 24/7) */}
+                {currentLead.contact && onOpenTemplateModal && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenTemplateModal(currentLead.contact!)}
+                    title="Send Pre-Approved WhatsApp Template (Available 24/7)"
+                    className="p-1.5 rounded-xl border border-border bg-muted/50 hover:bg-primary/10 hover:border-primary/40 text-muted-foreground hover:text-primary transition-all cursor-pointer shrink-0"
+                  >
+                    <Sparkles className="w-4 h-4 text-primary" />
+                  </button>
+                )}
 
                 <input
                   type="text"
