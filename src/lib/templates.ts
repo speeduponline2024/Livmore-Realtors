@@ -714,14 +714,18 @@ export function resolveVariableForLead(
     rawValue = lastName;
   } else if (mappedField === 'phone_number') {
     rawValue = phone;
-  } else if (mappedField === 'budget') {
-    rawValue = lead?.budget || (lead?.custom_variables?.budget as string) || null;
-  } else if (mappedField === 'configuration') {
-    rawValue = lead?.configuration || (lead?.custom_variables?.configuration as string) || null;
-  } else if (mappedField === 'preferred_location') {
-    rawValue = lead?.preferred_location || (lead?.custom_variables?.preferred_location as string) || null;
-  } else if (mappedField === 'preferred_call_time') {
-    rawValue = lead?.preferred_call_time || (lead?.custom_variables?.preferred_call_time as string) || null;
+  } else if (mappedField === 'budget' || mappedField === 'budget_range') {
+    rawValue = lead?.budget || (lead?.custom_variables?.budget_range as string) || (lead?.custom_variables?.budget as string) || null;
+  } else if (mappedField === 'configuration' || mappedField === 'preferred_config' || mappedField === 'config') {
+    rawValue = lead?.configuration || (lead?.custom_variables?.preferred_config as string) || (lead?.custom_variables?.configuration as string) || (lead?.custom_variables?.config as string) || null;
+  } else if (mappedField === 'preferred_location' || mappedField === 'location') {
+    rawValue = lead?.preferred_location || (lead?.custom_variables?.preferred_location as string) || (lead?.custom_variables?.location as string) || null;
+  } else if (mappedField === 'current_location') {
+    rawValue = (lead?.custom_variables?.current_location as string) || null;
+  } else if (mappedField === 'purchase_timeline' || mappedField === 'timeline') {
+    rawValue = (lead?.custom_variables?.purchase_timeline as string) || (lead?.custom_variables?.timeline as string) || null;
+  } else if (mappedField === 'preferred_call_time' || mappedField === 'call_time' || mappedField === 'call_preferred_time') {
+    rawValue = lead?.preferred_call_time || (lead?.custom_variables?.preferred_call_time as string) || (lead?.custom_variables?.call_preferred_time as string) || (lead?.custom_variables?.call_time as string) || null;
   } else if (mappedField === 'site_visit_time') {
     rawValue = (lead?.custom_variables?.site_visit_time as string) || (lead?.custom_variables?.site_visit_datetime as string) || null;
   } else if (mappedField === 'site_visit_date' || mappedField === 'visit_date') {
@@ -764,7 +768,28 @@ export function resolveVariableForLead(
 
   // Slot 1 smart default if both lead name and fallback are missing
   if (slotId === '1') {
-    return { value: firstName || 'Customer', source: 'default', isFallback: true };
+    return { value: firstName || fullName || 'Customer', source: 'default', isFallback: true };
+  }
+
+  // Smart heuristic defaults for unmapped slot 2 & 3
+  if (slotId === '2') {
+    const callTime = lead?.preferred_call_time || lead?.custom_variables?.preferred_call_time || lead?.custom_variables?.call_preferred_time;
+    if (callTime) {
+      try {
+        const d = new Date(callTime);
+        if (!isNaN(d.getTime())) {
+          const dateStr = d.toLocaleDateString('en-IN', { weekday: 'short', month: 'short', day: 'numeric' });
+          const timeStr = d.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true });
+          return { value: `${dateStr} at ${timeStr}`, source: 'lead', isFallback: false };
+        }
+      } catch {
+        // ignore date parse error
+      }
+    }
+    const config = lead?.configuration || lead?.custom_variables?.preferred_config || lead?.custom_variables?.configuration;
+    if (config) {
+      return { value: String(config).trim(), source: 'lead', isFallback: false };
+    }
   }
 
   return { value: '', source: 'default', isFallback: false };
@@ -973,10 +998,10 @@ export async function dispatchWhatsAppTemplateMessage(
   // Body Component: Only attach if template expects 1 or more variables
   if (expectedVarCount > 0) {
     const vars = options.variables || {};
-    const paramList: Array<{ type: string; text: string }> = [];
-    const keys = Object.keys(vars).sort((a, b) => parseInt(a, 10) - parseInt(b, 10));
-    keys.forEach((k) => {
-      paramList.push({ type: 'text', text: vars[k] || '-' });
+    const sortedVarIds = [...varIds].sort((a, b) => parseInt(a, 10) - parseInt(b, 10));
+    const paramList: Array<{ type: string; text: string }> = sortedVarIds.map((id) => {
+      const val = vars[id] !== undefined && vars[id] !== null ? String(vars[id]).trim() : '';
+      return { type: 'text', text: val || '-' };
     });
     while (paramList.length < expectedVarCount) {
       paramList.push({ type: 'text', text: '-' });

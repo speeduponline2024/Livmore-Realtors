@@ -36,8 +36,9 @@ import {
 import type { MediaItem } from '@/components/media/MediaLibraryView';
 import type { Contact, CrmLead } from '@/types/database';
 
-interface TemplateModalProps {
+export interface TemplateModalProps {
   contact: Contact | null;
+  lead?: CrmLead | null;
   isOpen: boolean;
   onClose: () => void;
   onSuccess: () => void;
@@ -45,6 +46,7 @@ interface TemplateModalProps {
 
 export const TemplateModal: React.FC<TemplateModalProps> = ({
   contact,
+  lead: propLead,
   isOpen,
   onClose,
   onSuccess,
@@ -63,7 +65,7 @@ export const TemplateModal: React.FC<TemplateModalProps> = ({
   const [isMediaPickerOpen, setIsMediaPickerOpen] = useState(false);
 
   const [mappings, setMappings] = useState<Record<string, TemplateMappingRecord>>(() => getLocalTemplateMappings());
-  const [lead, setLead] = useState<CrmLead | null>(null);
+  const [lead, setLead] = useState<CrmLead | null>(propLead || null);
 
   // Sync templates with Meta
   const handleSyncMeta = async () => {
@@ -124,16 +126,20 @@ export const TemplateModal: React.FC<TemplateModalProps> = ({
       const approvedTemplates = allTemplates.filter(t => t.status === 'APPROVED');
       const defaultTpl = approvedTemplates.length > 0 ? approvedTemplates[0] : allTemplates[0];
 
+      if (propLead) {
+        setLead(propLead);
+      }
+
       // Fetch lead details and template mappings
       const loadContext = async () => {
-        let fetchedLead: CrmLead | null = null;
+        let fetchedLead: CrmLead | null = propLead || null;
         let fetchedMappings: Record<string, TemplateMappingRecord> = mappings;
 
         try {
-          const [leadRes, mappingsRes] = await Promise.all([
-            supabase.from('crm_leads').select('*, stage:crm_stages(*)').eq('contact_id', contact.id).maybeSingle(),
-            fetchTemplateMappings(),
-          ]);
+          const leadPromise = !propLead 
+            ? supabase.from('crm_leads').select('*, stage:crm_stages(*)').eq('contact_id', contact.id).maybeSingle()
+            : Promise.resolve({ data: propLead });
+          const [leadRes, mappingsRes] = await Promise.all([leadPromise, fetchTemplateMappings()]);
 
           if (leadRes.data) fetchedLead = leadRes.data as unknown as CrmLead;
           if (mappingsRes) fetchedMappings = mappingsRes;
@@ -155,7 +161,7 @@ export const TemplateModal: React.FC<TemplateModalProps> = ({
       setCustomFilename(null);
       setErrorMessage(null);
     }
-  }, [isOpen, contact]);
+  }, [isOpen, contact, propLead]);
 
   // Find currently active template
   const currentTemplate = useMemo(() => {
@@ -166,7 +172,7 @@ export const TemplateModal: React.FC<TemplateModalProps> = ({
     setSelectedTemplateName(name);
     const found = templates.find(t => t.name === name);
     if (found) {
-      initParamsForTemplate(found);
+      initParamsForTemplate(found, mappings, lead || propLead || null);
     }
   };
 
@@ -254,7 +260,7 @@ export const TemplateModal: React.FC<TemplateModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-md p-4 animate-in fade-in">
+    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/75 backdrop-blur-md p-4 animate-in fade-in">
       <div className="glass-panel rounded-2xl shadow-2xl border border-border w-full max-w-3xl overflow-hidden flex flex-col max-h-[92vh] text-foreground">
         
         {/* Modal Header */}
@@ -706,6 +712,7 @@ export const TemplateModal: React.FC<TemplateModalProps> = ({
         isOpen={isMediaPickerOpen}
         onClose={() => setIsMediaPickerOpen(false)}
         onSelect={handleSelectMediaFromLibrary}
+        zIndex="z-[75]"
       />
 
     </div>

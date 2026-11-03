@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { 
   X, 
   Check, 
@@ -38,6 +38,7 @@ import { CustomSelect } from '@/components/ui/CustomSelect';
 import { DateTimePicker } from '@/components/ui/DateTimePicker';
 import { CallDispatchModal } from '@/components/voice/CallDispatchModal';
 import { MediaPickerModal } from '@/components/media/MediaPickerModal';
+import { TemplateModal } from '@/components/chat/TemplateModal';
 import { ConfirmationModal } from '@/components/ui/ConfirmationModal';
 import { useToast } from '@/context/ToastContext';
 import { getStoredUniversalKeys, DEFAULT_UNIVERSAL_VARIABLES } from '@/constants/leadVariables';
@@ -78,6 +79,7 @@ export const LeadProfileModal: React.FC<LeadProfileModalProps> = ({
   const [stages, setStages] = useState<CrmStage[]>(passedStages || []);
   const [universalKeys, setUniversalKeys] = useState<string[]>(passedUniversalKeys || []);
   const [isCallDispatchedOpen, setIsCallDispatchedOpen] = useState(false);
+  const [isTemplateModalOpen, setIsTemplateModalOpen] = useState(false);
   const { success: toastSuccess, error: toastError } = useToast();
 
   // Left column active tab ('notes' | 'tasks')
@@ -302,7 +304,7 @@ export const LeadProfileModal: React.FC<LeadProfileModalProps> = ({
   }, [universalKeys, editCustomVariables]);
 
   // 5. Load WhatsApp Chat Messages & Subscribe to Realtime
-  useEffect(() => {
+  const loadLeadChat = useCallback(async () => {
     const targetContactId = currentLead?.contact_id || currentLead?.contact?.id;
     if (!targetContactId) {
       setLeadConversation(null);
@@ -310,50 +312,53 @@ export const LeadProfileModal: React.FC<LeadProfileModalProps> = ({
       return;
     }
 
-    const loadLeadChat = async () => {
-      try {
-        const { data: conv } = await supabase
+    try {
+      const { data: conv } = await supabase
+        .from('conversations')
+        .select('*')
+        .eq('contact_id', targetContactId)
+        .maybeSingle();
+
+      setLeadConversation(conv || null);
+
+      // Reset unread count immediately since user opened the lead card & is viewing chat
+      if (conv && conv.unread_count > 0) {
+        supabase
           .from('conversations')
+          .update({ unread_count: 0 })
+          .eq('id', conv.id)
+          .then();
+        setLeadConversation(prev => prev ? { ...prev, unread_count: 0 } : null);
+        onUpdate?.();
+      }
+
+      if (conv) {
+        const { data: msgs } = await supabase
+          .from('messages')
+          .select('*')
+          .eq('conversation_id', conv.id)
+          .order('created_at', { ascending: true })
+          .limit(100);
+
+        setLeadMessages(msgs || []);
+      } else {
+        const { data: directMsgs } = await supabase
+          .from('messages')
           .select('*')
           .eq('contact_id', targetContactId)
-          .maybeSingle();
+          .order('created_at', { ascending: true })
+          .limit(100);
 
-        setLeadConversation(conv || null);
-
-        // Reset unread count immediately since user opened the lead card & is viewing chat
-        if (conv && conv.unread_count > 0) {
-          supabase
-            .from('conversations')
-            .update({ unread_count: 0 })
-            .eq('id', conv.id)
-            .then();
-          setLeadConversation(prev => prev ? { ...prev, unread_count: 0 } : null);
-          onUpdate?.();
-        }
-
-        if (conv) {
-          const { data: msgs } = await supabase
-            .from('messages')
-            .select('*')
-            .eq('conversation_id', conv.id)
-            .order('created_at', { ascending: true })
-            .limit(100);
-
-          setLeadMessages(msgs || []);
-        } else {
-          const { data: directMsgs } = await supabase
-            .from('messages')
-            .select('*')
-            .eq('contact_id', targetContactId)
-            .order('created_at', { ascending: true })
-            .limit(100);
-
-          setLeadMessages(directMsgs || []);
-        }
-      } catch (err) {
-        console.error('Error loading lead chat:', err);
+        setLeadMessages(directMsgs || []);
       }
-    };
+    } catch (err) {
+      console.error('Error loading lead chat:', err);
+    }
+  }, [currentLead?.contact_id, currentLead?.contact?.id, onUpdate]);
+
+  useEffect(() => {
+    const targetContactId = currentLead?.contact_id || currentLead?.contact?.id;
+    if (!targetContactId) return;
 
     loadLeadChat();
 
@@ -1090,26 +1095,26 @@ export const LeadProfileModal: React.FC<LeadProfileModalProps> = ({
       <div className="bg-background/95 backdrop-blur-xl rounded-2xl shadow-2xl border border-border w-[94vw] max-w-[1780px] h-[92vh] overflow-hidden flex flex-col animate-in fade-in zoom-in-95 duration-150 text-foreground">
         
         {/* Modal Header: Title, Phone, Priority, Stage Dropdown & Close */}
-        <div className="relative z-30 px-5 py-2.5 border-b border-border flex items-center justify-between gap-3 bg-card/70 shrink-0 backdrop-blur-md">
+        <div className="relative z-30 px-5 py-2.5 border-b border-border flex items-center justify-between gap-3 bg-card/70 shrink-0 backdrop-blur-md min-h-[58px]">
           {/* Left Profile Info */}
-          <div className="flex items-center space-x-3 min-w-0 flex-1 max-w-[420px]">
-            <div className="w-10 h-10 rounded-xl bg-primary text-primary-foreground flex items-center justify-center font-bold text-sm shadow-sm shrink-0">
+          <div className="flex items-center space-x-3 min-w-0 max-w-[220px] md:max-w-[260px] lg:max-w-[320px] xl:max-w-[380px] shrink-0">
+            <div className="w-9 h-9 rounded-xl bg-primary text-primary-foreground flex items-center justify-center font-bold text-xs shadow-sm shrink-0">
               {currentLead.contact?.name ? currentLead.contact.name.slice(0, 2).toUpperCase() : "LD"}
             </div>
-            <div className="min-w-0 flex-1">
+            <div className="min-w-0 flex-1 overflow-hidden">
               <h2 
-                className="text-base sm:text-lg font-display font-bold text-foreground tracking-tight truncate"
+                className="text-sm sm:text-base font-display font-bold text-foreground tracking-tight truncate whitespace-nowrap leading-tight"
                 title={currentLead.contact?.name || currentLead.title}
               >
                 {currentLead.contact?.name || currentLead.title}
               </h2>
-              <div className="flex items-center gap-1.5 mt-0.5 text-xs text-muted-foreground flex-wrap">
+              <div className="flex items-center gap-1.5 mt-0.5 text-xs text-muted-foreground whitespace-nowrap overflow-hidden text-ellipsis">
                 <span className="font-medium text-[11px] text-muted-foreground shrink-0">
                   {formatPhoneNumber(currentLead.contact?.phone_number || '')}
                 </span>
                 <span
                   className={cn(
-                    "text-[9px] font-bold uppercase px-1.5 py-0.2 rounded-md shrink-0",
+                    "text-[9px] font-bold uppercase px-1.5 py-0.5 rounded-md shrink-0",
                     currentLead.priority === 'urgent' ? "border border-destructive/40 bg-destructive/10 text-destructive" :
                     currentLead.priority === 'high' ? "border border-warning/40 bg-warning/10 text-warning" :
                     "border border-border bg-muted/60 text-muted-foreground"
@@ -1119,13 +1124,13 @@ export const LeadProfileModal: React.FC<LeadProfileModalProps> = ({
                 </span>
                 {currentStage && currentStageStyle && (
                   <span
-                    className="text-[9px] font-bold px-1.5 py-0.2 rounded-md border border-border bg-card text-foreground flex items-center space-x-1 shrink-0"
+                    className="text-[9px] font-bold px-1.5 py-0.5 rounded-md border border-border bg-card text-foreground flex items-center space-x-1 shrink-0"
                   >
                     <span
-                      className="w-1.5 h-1.5 rounded-full"
+                      className="w-1.5 h-1.5 rounded-full shrink-0"
                       style={{ backgroundColor: currentStageStyle.dot }}
                     />
-                    <span>{currentStage.name}</span>
+                    <span className="truncate max-w-[90px]">{currentStage.name}</span>
                   </span>
                 )}
               </div>
@@ -1133,7 +1138,7 @@ export const LeadProfileModal: React.FC<LeadProfileModalProps> = ({
           </div>
 
           {/* Right: ElevenLabs Call Trigger, Priority Selector, Pipeline Stage & Close */}
-          <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end">
+          <div className="flex items-center gap-2 shrink-0 flex-nowrap justify-end">
             {currentLead.contact?.phone_number && (
               <>
                 {/* 24h Auto Follow-up Toggle Button */}
@@ -1142,7 +1147,7 @@ export const LeadProfileModal: React.FC<LeadProfileModalProps> = ({
                   onClick={handleToggle24hFollowup}
                   disabled={isToggling24hFollowup}
                   className={cn(
-                    "flex items-center space-x-1.5 px-2.5 py-1.5 border rounded-xl text-xs font-semibold transition-all cursor-pointer shrink-0",
+                    "h-8 flex items-center space-x-1.5 px-2.5 border rounded-xl text-xs font-semibold transition-all cursor-pointer shrink-0 whitespace-nowrap",
                     isFollowupDisabled
                       ? "bg-rose-500/15 hover:bg-rose-500/25 text-rose-500 border-rose-500/30"
                       : "bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-500 border-emerald-500/30"
@@ -1150,42 +1155,42 @@ export const LeadProfileModal: React.FC<LeadProfileModalProps> = ({
                   title={isFollowupDisabled ? "24-hour Auto Follow-up is disabled for this number. Click to Turn ON." : "24-hour Auto Follow-up is active. Click to Turn OFF."}
                 >
                   {isToggling24hFollowup ? (
-                    <RefreshCw className="w-3 h-3 animate-spin" />
+                    <RefreshCw className="w-3 h-3 animate-spin shrink-0" />
                   ) : isFollowupDisabled ? (
-                    <Ban className="w-3 h-3" />
+                    <Ban className="w-3 h-3 shrink-0" />
                   ) : (
-                    <Power className="w-3 h-3" />
+                    <Power className="w-3 h-3 shrink-0" />
                   )}
-                  <span className="whitespace-nowrap">{isFollowupDisabled ? '24h Auto: OFF' : '24h Auto: ON'}</span>
+                  <span className="whitespace-nowrap text-[11px] font-semibold">{isFollowupDisabled ? '24h Auto: OFF' : '24h Auto: ON'}</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={handleTriggerManualFollowup}
                   disabled={isTriggeringFollowup}
-                  className="flex items-center space-x-1.5 px-2.5 py-1.5 bg-violet/15 hover:bg-violet/25 text-violet border border-violet/30 rounded-xl text-xs font-semibold transition-all disabled:opacity-50 cursor-pointer shrink-0"
+                  className="h-8 flex items-center space-x-1.5 px-2.5 bg-violet/15 hover:bg-violet/25 text-violet border border-violet/30 rounded-xl text-xs font-semibold transition-all disabled:opacity-50 cursor-pointer shrink-0 whitespace-nowrap"
                   title="Send full conversation transcript, call history, and lead context to Follow-up AI Agent"
                 >
-                  <Zap className={cn("w-3 h-3", isTriggeringFollowup && "animate-spin text-violet")} />
-                  <span className="whitespace-nowrap">{isTriggeringFollowup ? 'Sending...' : 'Trigger Follow-up'}</span>
+                  <Zap className={cn("w-3 h-3 shrink-0", isTriggeringFollowup && "animate-spin text-violet")} />
+                  <span className="whitespace-nowrap text-[11px] font-semibold">{isTriggeringFollowup ? 'Sending...' : 'Trigger Follow-up'}</span>
                 </button>
 
                 <button
                   onClick={handleTriggerCallForLead}
                   disabled={isTriggeringCall}
-                  className="flex items-center space-x-1.5 px-3 py-1.5 bg-primary text-primary-foreground shadow-[0_0_20px_var(--primary-glow)] hover:bg-primary/85 rounded-xl text-xs font-semibold transition-all disabled:opacity-50 cursor-pointer shrink-0"
+                  className="h-8 flex items-center space-x-1.5 px-2.5 sm:px-3 bg-primary text-primary-foreground shadow-[0_0_15px_var(--primary-glow)] hover:bg-primary/85 rounded-xl text-xs font-semibold transition-all disabled:opacity-50 cursor-pointer shrink-0 whitespace-nowrap"
                   title={`Place Outbound AI Call via ElevenLabs to ${formatPhoneNumber(currentLead.contact.phone_number)}`}
                 >
-                  <PhoneCall className={cn("w-3.5 h-3.5", isTriggeringCall && "animate-bounce")} />
-                  <span className="whitespace-nowrap">{isTriggeringCall ? 'Calling...' : 'Call with ElevenLabs AI'}</span>
+                  <PhoneCall className={cn("w-3.5 h-3.5 shrink-0", isTriggeringCall && "animate-bounce")} />
+                  <span className="whitespace-nowrap text-[11px] font-bold">{isTriggeringCall ? 'Calling...' : 'Call with ElevenLabs AI'}</span>
                 </button>
               </>
             )}
 
             {/* Priority Selector */}
-            <div className="flex items-center space-x-1 shrink-0">
-              <span className="text-[11px] font-medium text-muted-foreground hidden sm:inline">Priority:</span>
-              <div className="w-32 sm:w-36">
+            <div className="h-8 flex items-center space-x-1 shrink-0">
+              <span className="text-[11px] font-medium text-muted-foreground hidden xl:inline shrink-0">Priority:</span>
+              <div className="w-28 sm:w-32">
                 <CustomSelect
                   value={editPriority || currentLead.priority || 'medium'}
                   menuHeader="Lead Priority"
@@ -1227,9 +1232,9 @@ export const LeadProfileModal: React.FC<LeadProfileModalProps> = ({
             </div>
 
             {/* Pipeline Stage Selector */}
-            <div className="flex items-center space-x-1 shrink-0">
-              <span className="text-[11px] font-medium text-muted-foreground hidden sm:inline">Stage:</span>
-              <div className="w-40 sm:w-48">
+            <div className="h-8 flex items-center space-x-1 shrink-0">
+              <span className="text-[11px] font-medium text-muted-foreground hidden xl:inline shrink-0">Stage:</span>
+              <div className="w-36 sm:w-44">
                 <CustomSelect
                   value={currentLead.stage_id || ''}
                   menuHeader="Pipeline Stage"
@@ -1255,19 +1260,19 @@ export const LeadProfileModal: React.FC<LeadProfileModalProps> = ({
                 type="button"
                 onClick={() => setIsDeleteDialogOpen(true)}
                 disabled={isDeletingLead}
-                className="p-2 text-rose-500/70 hover:text-rose-500 hover:bg-rose-500/10 rounded-xl transition-colors cursor-pointer border border-transparent hover:border-rose-500/25"
+                className="h-8 w-8 flex items-center justify-center text-rose-500/70 hover:text-rose-500 hover:bg-rose-500/10 rounded-xl transition-colors cursor-pointer border border-transparent hover:border-rose-500/25 shrink-0"
                 title="Delete Junk Lead (permanently erase lead, chats, calls & tasks)"
               >
-                <Trash2 className="w-5 h-5" />
+                <Trash2 className="w-4 h-4" />
               </button>
             )}
 
             <button
               onClick={onClose}
-              className="p-2 text-muted-foreground hover:text-foreground rounded-xl hover:bg-muted transition-colors cursor-pointer"
+              className="h-8 w-8 flex items-center justify-center text-muted-foreground hover:text-foreground rounded-xl hover:bg-muted transition-colors cursor-pointer shrink-0"
               title="Close lead profile"
             >
-              <X className="w-5 h-5" />
+              <X className="w-4 h-4" />
             </button>
           </div>
         </div>
@@ -1664,11 +1669,11 @@ export const LeadProfileModal: React.FC<LeadProfileModalProps> = ({
               </div>
 
               <div className="flex items-center space-x-2">
-                {currentLead.contact && onOpenTemplateModal && (
+                {currentLead.contact && (
                   <button
                     type="button"
-                    onClick={() => onOpenTemplateModal(currentLead.contact!)}
-                    className="flex items-center gap-1 px-2 py-0.5 bg-primary/10 hover:bg-primary/20 text-primary border border-primary/25 rounded-md text-[10px] font-bold transition-all cursor-pointer shadow-2xs"
+                    onClick={() => setIsTemplateModalOpen(true)}
+                    className="flex items-center gap-1 px-2 py-0.5 bg-primary/10 hover:bg-primary/20 text-primary border border-primary/25 rounded-md text-[10px] font-bold transition-all cursor-pointer shadow-2xs shrink-0"
                     title="Send Pre-Approved WhatsApp Template (Available 24/7)"
                   >
                     <Sparkles className="w-3 h-3 text-primary" />
@@ -1957,14 +1962,18 @@ export const LeadProfileModal: React.FC<LeadProfileModalProps> = ({
             <div className="p-2.5 border-t border-border bg-card/60 shrink-0 space-y-2">
               {leadWindowStatus.isExpired && (
                 <div className="flex items-center justify-between p-2 bg-amber-500/10 border border-amber-500/30 rounded-lg text-[11px] text-amber-400">
-                  <span className="truncate">24h Meta Window Closed</span>
-                  {currentLead.contact && onOpenTemplateModal && (
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <Clock className="w-3.5 h-3.5 shrink-0 text-amber-400" />
+                    <span className="truncate">24h Meta Window Closed</span>
+                  </div>
+                  {currentLead.contact && (
                     <button
                       type="button"
-                      onClick={() => onOpenTemplateModal(currentLead.contact!)}
-                      className="px-2 py-1 bg-purple-600 hover:bg-purple-700 text-white rounded text-[10px] font-bold shrink-0 transition-colors cursor-pointer"
+                      onClick={() => setIsTemplateModalOpen(true)}
+                      className="px-2 py-1 bg-purple-600 hover:bg-purple-700 text-white rounded text-[10px] font-bold shrink-0 transition-colors cursor-pointer shadow-xs flex items-center gap-1"
                     >
-                      Send Template
+                      <Sparkles className="w-3 h-3" />
+                      <span>Send Template</span>
                     </button>
                   )}
                 </div>
@@ -2069,10 +2078,10 @@ export const LeadProfileModal: React.FC<LeadProfileModalProps> = ({
                 </div>
 
                 {/* Permanent WhatsApp Template Picker Button (Always available 24/7) */}
-                {currentLead.contact && onOpenTemplateModal && (
+                {currentLead.contact && (
                   <button
                     type="button"
-                    onClick={() => onOpenTemplateModal(currentLead.contact!)}
+                    onClick={() => setIsTemplateModalOpen(true)}
                     title="Send Pre-Approved WhatsApp Template (Available 24/7)"
                     className="p-1.5 rounded-xl border border-border bg-muted/50 hover:bg-primary/10 hover:border-primary/40 text-muted-foreground hover:text-primary transition-all cursor-pointer shrink-0"
                   >
@@ -2290,6 +2299,20 @@ export const LeadProfileModal: React.FC<LeadProfileModalProps> = ({
         onClose={() => setIsLeadMediaPickerOpen(false)}
         onSelect={handleSelectLeadMediaFromLibrary}
       />
+
+      {/* Template Sender Modal with Full Lead Context */}
+      {isTemplateModalOpen && currentLead.contact && (
+        <TemplateModal
+          contact={currentLead.contact}
+          lead={currentLead}
+          isOpen={isTemplateModalOpen}
+          onClose={() => setIsTemplateModalOpen(false)}
+          onSuccess={() => {
+            loadLeadChat();
+            if (onUpdate) onUpdate();
+          }}
+        />
+      )}
 
       {/* Confirmation Modal to Delete Junk Lead */}
       <ConfirmationModal

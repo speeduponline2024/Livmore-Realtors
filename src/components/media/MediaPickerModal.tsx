@@ -10,16 +10,18 @@ import {
 import { cn } from '@/lib/utils';
 import { useMediaList, type MediaItem } from '@/hooks/useMediaData';
 
-interface MediaPickerModalProps {
+export interface MediaPickerModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSelect: (item: MediaItem) => void;
+  zIndex?: string;
 }
 
 export const MediaPickerModal: React.FC<MediaPickerModalProps> = ({
   isOpen,
   onClose,
   onSelect,
+  zIndex,
 }) => {
   const { data: mediaList = [], isLoading, refetch: fetchMedia } = useMediaList();
   const [searchQuery, setSearchQuery] = useState('');
@@ -52,7 +54,7 @@ export const MediaPickerModal: React.FC<MediaPickerModalProps> = ({
   });
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-md p-4 animate-in fade-in select-none">
+    <div className={cn("fixed inset-0 flex items-center justify-center bg-black/60 backdrop-blur-md p-4 animate-in fade-in select-none", zIndex || "z-50")}>
       <div className="glass-panel bg-card/95 rounded-2xl max-w-2xl w-full flex flex-col max-h-[85vh] shadow-2xl border border-border overflow-hidden">
         
         {/* Modal Header */}
