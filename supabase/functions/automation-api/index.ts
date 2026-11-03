@@ -154,6 +154,81 @@ Deno.serve(async (req: Request) => {
     );
   }
 
+  // Helper: Sanitize, validate, and split multiple concatenated phone numbers from instant forms or CSV imports
+  function parseAndSanitizePhoneNumber(rawInput: unknown): {
+    primaryPhone: string;
+    secondaryPhone: string | null;
+    allPhones: string[];
+  } {
+    if (!rawInput) return { primaryPhone: "", secondaryPhone: null, allPhones: [] };
+
+    const str = String(rawInput).trim();
+
+    // 1. Check if separated by common delimiters: /, comma, &, or, and, semicolon, pipe, newline
+    const parts = str.split(/[/,;&|\n]|\s+or\s+|\s+and\s+/i)
+      .map(p => p.trim())
+      .filter(Boolean);
+
+    const candidatePhones: string[] = [];
+
+    for (const part of parts) {
+      const digitsOnly = part.replace(/\D/g, "");
+      if (digitsOnly.length >= 10) {
+        candidatePhones.push(digitsOnly);
+      }
+    }
+
+    // 2. If only 1 part was found, but it has >= 20 digits, it might be 2 phone numbers fused together
+    if (candidatePhones.length <= 1) {
+      const singleDigits = str.replace(/\D/g, "");
+      // Case 2a: 24 digits (e.g. 91xxxxxxxxxx91xxxxxxxxxx)
+      if (singleDigits.length === 24 && singleDigits.startsWith("91")) {
+        candidatePhones.length = 0;
+        candidatePhones.push(singleDigits.slice(0, 12), singleDigits.slice(12));
+      }
+      // Case 2b: 22 digits (91xxxxxxxxxxxxxxxxxxxx or xxxxxxxxxx91xxxxxxxxxx)
+      else if (singleDigits.length === 22) {
+        if (singleDigits.startsWith("91")) {
+          candidatePhones.length = 0;
+          candidatePhones.push(singleDigits.slice(0, 12), singleDigits.slice(12));
+        } else if (singleDigits.slice(10, 12) === "91") {
+          candidatePhones.length = 0;
+          candidatePhones.push(singleDigits.slice(0, 10), singleDigits.slice(10));
+        }
+      }
+      // Case 2c: 20 digits (xxxxxxxxxxxxxxxxxxxx: two 10-digit Indian numbers)
+      else if (singleDigits.length === 20) {
+        candidatePhones.length = 0;
+        candidatePhones.push(singleDigits.slice(0, 10), singleDigits.slice(10));
+      } else if (singleDigits.length >= 10 && candidatePhones.length === 0) {
+        candidatePhones.push(singleDigits);
+      }
+    }
+
+    // 3. Format candidates to standard Indian / E.164 (10-digit Indian numbers prefixed with 91)
+    const formatted = candidatePhones.map(digits => {
+      if (digits.length === 10 && /^[6-9]/.test(digits)) {
+        return "91" + digits;
+      }
+      if (digits.length === 11 && digits.startsWith("0") && /^[6-9]/.test(digits.slice(1))) {
+        return "91" + digits.slice(1);
+      }
+      if (digits.length === 12 && digits.startsWith("91")) {
+        return digits;
+      }
+      return digits;
+    });
+
+    const primaryPhone = formatted[0] || str.replace(/\D/g, "");
+    const secondaryPhone = formatted.length > 1 ? formatted[1] : null;
+
+    return {
+      primaryPhone,
+      secondaryPhone,
+      allPhones: formatted,
+    };
+  }
+
   // Helper: Extract full_name, first_name, and last_name from payload or contact
   function extractLeadName(body: any, contact?: any): {
     fullName: string | null;
@@ -3983,7 +4058,7 @@ Deno.serve(async (req: Request) => {
         targetLead = data;
       }
       if (!targetLead && phone_number) {
-        const cleanPhone = String(phone_number).replace(/\D/g, "");
+        const cleanPhone = parseAndSanitizePhoneNumber(phone_number).primaryPhone;
         const last10 = cleanPhone.slice(-10);
         const { data: c } = await supabase.from("contacts").select("id").or(`phone_number.eq.${cleanPhone},phone_number.ilike.%${last10}%`).maybeSingle();
         if (c?.id) {
@@ -4059,7 +4134,8 @@ Deno.serve(async (req: Request) => {
         });
       }
 
-      const cleanPhone = String(phone_number).replace(/\D/g, "");
+      const parsedPhone = parseAndSanitizePhoneNumber(phone_number);
+      const cleanPhone = parsedPhone.primaryPhone;
       const last10 = cleanPhone.slice(-10);
 
       // 1. Resolve Contact
@@ -4748,7 +4824,8 @@ Deno.serve(async (req: Request) => {
         });
       }
 
-      const cleanPhone = String(phone_number).replace(/\D/g, "");
+      const parsedPhone = parseAndSanitizePhoneNumber(phone_number);
+      const cleanPhone = parsedPhone.primaryPhone;
       const last10 = cleanPhone.slice(-10);
 
       // 1. Check if contact exists
@@ -4842,6 +4919,12 @@ Deno.serve(async (req: Request) => {
           initialCustomVars.full_name = nameComp.fullName;
           initialCustomVars.first_name = nameComp.firstName;
           initialCustomVars.last_name = nameComp.lastName;
+        }
+        if (parsedPhone.secondaryPhone) {
+          initialCustomVars.secondary_phone = parsedPhone.secondaryPhone;
+          initialCustomVars.secondary_phone_number = parsedPhone.secondaryPhone;
+          initialCustomVars.alternate_phone = parsedPhone.secondaryPhone;
+          initialCustomVars.raw_phone_input = String(phone_number);
         }
 
         const { data: newLead, error: createLeadErr } = await supabase
@@ -4966,6 +5049,13 @@ Deno.serve(async (req: Request) => {
         existingCustomVars.first_name = nameComp.firstName;
         existingCustomVars.last_name = nameComp.lastName;
         leadUpdates.title = nameComp.fullName;
+      }
+
+      if (parsedPhone.secondaryPhone) {
+        existingCustomVars.secondary_phone = parsedPhone.secondaryPhone;
+        existingCustomVars.secondary_phone_number = parsedPhone.secondaryPhone;
+        existingCustomVars.alternate_phone = parsedPhone.secondaryPhone;
+        existingCustomVars.raw_phone_input = String(phone_number);
       }
 
       leadUpdates.custom_variables = existingCustomVars;
@@ -5349,7 +5439,7 @@ Deno.serve(async (req: Request) => {
       let targetLeadId = lead_id;
 
       if (!targetLeadId && phone_number) {
-        const cleanPhone = String(phone_number).replace(/\D/g, "");
+        const cleanPhone = parseAndSanitizePhoneNumber(phone_number).primaryPhone;
         const last10 = cleanPhone.slice(-10);
         let { data: contact } = await supabase
           .from("contacts")
