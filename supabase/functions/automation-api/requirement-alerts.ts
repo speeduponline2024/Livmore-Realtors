@@ -25,12 +25,13 @@ export function extractRequirementFields(variables: Record<string, unknown>): Re
 
 export function shortenCallAgenda(value: unknown): string {
   if (typeof value !== "string") return "";
+  const maxLength = 90;
   const lines = value.replace(/\*\*/g, "").split(/\r?\n/).map(line => line.trim()).filter(Boolean);
   const summary = lines.slice(0, 2).join(" ").replace(/\s+/g, " ");
-  if (summary.length < 150) return lines.length <= 2 ? summary : summary + "…";
-  if (summary.length === 150 && lines.length <= 2) return summary;
-  const shortened = summary.slice(0, 149).replace(/\s+\S*$/, "").replace(/[,:;\s]+$/, "");
-  return (shortened || summary.slice(0, 149)) + "…";
+  if (summary.length < maxLength) return lines.length <= 2 ? summary : summary + "…";
+  if (summary.length === maxLength && lines.length <= 2) return summary;
+  const shortened = summary.slice(0, maxLength - 1).replace(/\s+\S*$/, "").replace(/[,:;\s]+$/, "");
+  return (shortened || summary.slice(0, maxLength - 1)) + "…";
 }
 
 export async function dispatchRequirementAlerts(db: any, meta: any, automation: any) {
