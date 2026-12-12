@@ -13,7 +13,7 @@ import {
   ArrowRight
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
-import { parseLeadFile, executeLeadImport, type RawLeadRow, type ImportResult } from '@/lib/leadImport';
+import { parseLeadFile, executeLeadImport, importFields, mapLeadRows, type LeadMapping, type ImportResult } from '@/lib/leadImport';
 import { useToast } from '@/context/ToastContext';
 import type { CrmStage } from '@/types/database';
 
@@ -34,8 +34,11 @@ export const LeadUploadModal: React.FC<LeadUploadModalProps> = ({
 }) => {
   const [internalStages, setInternalStages] = useState<CrmStage[]>(stages);
   const [file, setFile] = useState<File | null>(null);
-  const [parsedRows, setParsedRows] = useState<RawLeadRow[]>([]);
-  const [detectedHeaders, setDetectedHeaders] = useState<string[]>([]);
+  const [sheet, setSheet] = useState<Awaited<ReturnType<typeof parseLeadFile>> | null>(null);
+  const [mapping, setMapping] = useState<LeadMapping>({});
+  const [sourceFilter, setSourceFilter] = useState('');
+  const [projectFilter, setProjectFilter] = useState('');
+  const [permissionFilter, setPermissionFilter] = useState(false);
   const [isParsing, setIsParsing] = useState(false);
   const [selectedStageId, setSelectedStageId] = useState<string>(stages[0]?.id || '');
   const [duplicateMode, setDuplicateMode] = useState<'skip' | 'update'>('skip');
@@ -61,6 +64,15 @@ export const LeadUploadModal: React.FC<LeadUploadModalProps> = ({
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const { success: toastSuccess, error: toastError, warning: toastWarning } = useToast();
+  const allRows = React.useMemo(() => mapLeadRows(sheet?.records || [], mapping), [sheet, mapping]);
+  const sources = [...new Set(allRows.map(row => row.source).filter(Boolean))];
+  const projects = [...new Set(allRows.map(row => String(row.custom_variables?.project || '')).filter(Boolean))];
+  const parsedRows = allRows.filter(row =>
+    (!sourceFilter || row.source === sourceFilter) &&
+    (!projectFilter || row.custom_variables?.project === projectFilter) &&
+    (!permissionFilter || row.custom_variables?.whatsapp_permission === 'opted_in'),
+  );
+  const validCount = parsedRows.filter(row => row.phone).length;
 
   if (!isOpen) return null;
 
@@ -77,9 +89,13 @@ export const LeadUploadModal: React.FC<LeadUploadModalProps> = ({
     setImportResult(null);
 
     try {
-      const { rows, headers } = await parseLeadFile(selectedFile);
-      setParsedRows(rows);
-      setDetectedHeaders(headers);
+      const parsed = await parseLeadFile(selectedFile);
+      const { rows } = parsed;
+      setSheet(parsed);
+      setMapping(parsed.mapping);
+      setSourceFilter('');
+      setProjectFilter('');
+      setPermissionFilter(false);
       if (rows.length === 0) {
         toastWarning('The uploaded file appears to be empty.');
       } else {
@@ -89,7 +105,7 @@ export const LeadUploadModal: React.FC<LeadUploadModalProps> = ({
       const msg = err instanceof Error ? err.message : 'Error reading file';
       toastError(msg);
       setFile(null);
-      setParsedRows([]);
+      setSheet(null);
     } finally {
       setIsParsing(false);
     }
@@ -103,7 +119,7 @@ export const LeadUploadModal: React.FC<LeadUploadModalProps> = ({
   };
 
   const handleStartImport = async () => {
-    if (parsedRows.length === 0) {
+    if (!mapping.phone || validCount === 0) {
       toastWarning('Please upload a file with valid lead rows first.');
       return;
     }
@@ -139,8 +155,8 @@ export const LeadUploadModal: React.FC<LeadUploadModalProps> = ({
 
   const handleReset = () => {
     setFile(null);
-    setParsedRows([]);
-    setDetectedHeaders([]);
+    setSheet(null);
+    setMapping({});
     setImportResult(null);
     setProgress(null);
     if (fileInputRef.current) {
@@ -167,6 +183,7 @@ export const LeadUploadModal: React.FC<LeadUploadModalProps> = ({
 
           <button
             onClick={onClose}
+            disabled={isImporting}
             className="p-1.5 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted transition-colors cursor-pointer"
           >
             <X className="w-5 h-5" />
@@ -262,18 +279,55 @@ export const LeadUploadModal: React.FC<LeadUploadModalProps> = ({
                       <div className="min-w-0">
                         <p className="font-semibold text-foreground truncate">{file.name}</p>
                         <p className="text-[11px] text-muted-foreground">
-                          {(file.size / 1024).toFixed(1)} KB • {parsedRows.length} rows detected
+                          {allRows.length} rows detected
                         </p>
                       </div>
                     </div>
                     <button
                       type="button"
                       onClick={handleReset}
+                      disabled={isImporting}
                       className="text-xs text-muted-foreground hover:text-destructive font-medium cursor-pointer"
                     >
                       Change File
                     </button>
                   </div>
+
+                  <fieldset disabled={isImporting} className="space-y-3">
+                    <legend className="text-xs font-semibold mb-2">Column mapping</legend>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                      {(Object.keys(importFields) as Array<keyof LeadMapping>).map(field => (
+                        <label key={field} className="text-xs capitalize grid gap-1">
+                          {field.replaceAll('_', ' ')}{field === 'phone' ? ' (required)' : ''}
+                          <select className="bg-background border border-border rounded-lg p-2" value={mapping[field] || ''}
+                            onChange={event => {
+                              setMapping(current => ({ ...current, [field]: event.target.value }));
+                              setSourceFilter('');
+                              setProjectFilter('');
+                            }}>
+                            <option value="">Skip column</option>
+                            {sheet?.headers.map(header => <option key={header}>{header}</option>)}
+                          </select>
+                        </label>
+                      ))}
+                    </div>
+                    <div className="flex flex-wrap items-end gap-3 text-xs">
+                      <label className="grid gap-1">Source
+                        <select aria-label="Source" className="bg-background border border-border rounded-lg p-2" value={sourceFilter} onChange={e => setSourceFilter(e.target.value)}>
+                          <option value="">All sources</option>{sources.map(source => <option key={source}>{source}</option>)}
+                        </select>
+                      </label>
+                      <label className="grid gap-1">Project
+                        <select aria-label="Project" className="bg-background border border-border rounded-lg p-2" value={projectFilter} onChange={e => setProjectFilter(e.target.value)}>
+                          <option value="">All projects</option>{projects.map(project => <option key={project}>{project}</option>)}
+                        </select>
+                      </label>
+                      <label className="flex items-center gap-2 pb-2">
+                        <input type="checkbox" checked={permissionFilter} onChange={e => setPermissionFilter(e.target.checked)} />
+                        WhatsApp opt-in only
+                      </label>
+                    </div>
+                  </fieldset>
 
                   {/* Settings grid */}
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
@@ -371,7 +425,7 @@ export const LeadUploadModal: React.FC<LeadUploadModalProps> = ({
         {!importResult && (
           <div className="p-4 border-t border-border flex items-center justify-between bg-muted/10">
             <span className="text-[11px] text-muted-foreground">
-              {parsedRows.length > 0 ? `${parsedRows.length} leads ready to import` : 'Select a file to begin'}
+              {file ? `${validCount} valid of ${parsedRows.length} selected rows` : 'Select a file to begin'}
             </span>
 
             <div className="flex items-center space-x-2">
@@ -386,7 +440,7 @@ export const LeadUploadModal: React.FC<LeadUploadModalProps> = ({
               <button
                 type="button"
                 onClick={handleStartImport}
-                disabled={isImporting || parsedRows.length === 0}
+                disabled={isImporting || isParsing || !mapping.phone || validCount === 0}
                 className="px-5 py-2 rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-bold shadow-sm transition-all flex items-center space-x-2 cursor-pointer disabled:opacity-50"
               >
                 {isImporting ? (

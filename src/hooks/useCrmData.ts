@@ -32,20 +32,28 @@ export async function fetchCrmStages(): Promise<CrmStage[]> {
  * Fetch all CRM leads with rich relations (contact, stage, notes, tasks, call logs)
  */
 export async function fetchCrmLeads(): Promise<CrmLead[]> {
-  const { data, error } = await supabase
-    .from('crm_leads')
-    .select(`
-      *,
-      contact:contacts(*),
-      stage:crm_stages(*),
-      notes:crm_notes(*),
-      tasks:crm_tasks(*),
-      call_logs:call_logs(*)
-    `)
-    .order('position', { ascending: true })
-    .order('updated_at', { ascending: false });
-  if (error) throw error;
-  return (data || []) as unknown as CrmLead[];
+  const leads: CrmLead[] = [];
+  const pageSize = 250;
+  for (let offset = 0; ; offset += pageSize) {
+    const { data, error } = await supabase
+      .from('crm_leads')
+      .select(`
+        *,
+        contact:contacts(*),
+        stage:crm_stages(*),
+        notes:crm_notes(*),
+        tasks:crm_tasks(*),
+        call_logs:call_logs(*)
+      `)
+      .order('position', { ascending: true })
+      .order('updated_at', { ascending: false })
+      .order('id')
+      .range(offset, offset + pageSize - 1);
+    if (error) throw error;
+    const page = (data || []) as unknown as CrmLead[];
+    leads.push(...page);
+    if (page.length < pageSize) return leads;
+  }
 }
 
 /**

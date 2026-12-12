@@ -34,8 +34,10 @@ export interface ImportResult {
  */
 export function normalizePhoneNumber(rawPhone: any): string {
   if (!rawPhone) return '';
-  const digits = String(rawPhone).replace(/\D/g, '');
-  if (!digits) return '';
+  const input = String(rawPhone).trim();
+  if (!/^\+?[\d() .-]+$/.test(input)) return '';
+  const digits = input.replace(/\D/g, '').replace(/^00/, '');
+  if (digits.length < 10 || digits.length > 15) return '';
   // If 10 digits (typical Indian mobile), prepend 91
   if (digits.length === 10) {
     return `91${digits}`;
@@ -50,72 +52,60 @@ export function normalizePhoneNumber(rawPhone: any): string {
 /**
  * Parse an uploaded file (.xlsx, .xls, .csv) into standardized lead objects
  */
-export async function parseLeadFile(file: File): Promise<{ rows: RawLeadRow[]; headers: string[] }> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
+export const importFields = {
+  name: ['name', 'fullname', 'leadname', 'customername', 'clientname'],
+  phone: ['phone', 'mobile', 'phonenumber', 'mobilenumber', 'contact', 'whatsapp', 'whatsappnumber'],
+  source: ['source', 'leadsource', 'channel', 'portal'],
+  project: ['project', 'projectname', 'propertyinterest', 'propertyname', 'campaign'],
+  property_type: ['propertytype', 'category'],
+  configuration: ['bhk', 'configuration', 'config', 'unit'],
+  location: ['location', 'city', 'preferredlocation', 'area'],
+  budget: ['budget', 'price', 'budgetrange'],
+  timeline: ['timeline', 'possession', 'timeframe'],
+  enquiry_date: ['enquirydate', 'inquirydate', 'leaddate', 'createdat', 'date'],
+  whatsapp_permission: ['whatsapppermission', 'whatsappoptin', 'whatsappconsent'],
+  notes: ['notes', 'remark', 'remarks', 'comment'],
+} as const;
 
-    reader.onload = (e) => {
-      try {
-        const data = new Uint8Array(e.target?.result as ArrayBuffer);
-        const workbook = XLSX.read(data, { type: 'array' });
-        const firstSheetName = workbook.SheetNames[0];
-        const worksheet = workbook.Sheets[firstSheetName];
+export type LeadMapping = Partial<Record<keyof typeof importFields, string>>;
+type SheetRow = Record<string, unknown>;
 
-        const jsonRows: Array<Record<string, any>> = XLSX.utils.sheet_to_json(worksheet, { defval: '' });
-        if (!jsonRows || jsonRows.length === 0) {
-          return resolve({ rows: [], headers: [] });
-        }
-
-        const rawHeaders = Object.keys(jsonRows[0] || {});
-
-        const normalizedRows: RawLeadRow[] = jsonRows.map((row) => {
-          const lead: RawLeadRow = {
-            custom_variables: {},
-          };
-
-          for (const key of Object.keys(row)) {
-            const lowerKey = key.toLowerCase().trim().replace(/[\s_-]+/g, '');
-            const value = row[key] !== undefined && row[key] !== null ? String(row[key]).trim() : '';
-
-            if (lowerKey === 'name' || lowerKey === 'fullname' || lowerKey === 'leadname' || lowerKey === 'customername' || lowerKey === 'clientname') {
-              lead.name = value;
-            } else if (lowerKey === 'phone' || lowerKey === 'mobile' || lowerKey === 'phonenumber' || lowerKey === 'mobilenumber' || lowerKey === 'contact' || lowerKey === 'whatsapp') {
-              lead.phone = normalizePhoneNumber(value);
-            } else if (lowerKey === 'budget' || lowerKey === 'price' || lowerKey === 'budgetrange') {
-              lead.budget = value;
-            } else if (lowerKey === 'bhk' || lowerKey === 'configuration' || lowerKey === 'config' || lowerKey === 'unit' || lowerKey === 'propertytype') {
-              lead.configuration = value;
-            } else if (lowerKey === 'location' || lowerKey === 'city' || lowerKey === 'preferredlocation' || lowerKey === 'area') {
-              lead.location = value;
-            } else if (lowerKey === 'timeline' || lowerKey === 'possession' || lowerKey === 'timeframe') {
-              lead.timeline = value;
-            } else if (lowerKey === 'source' || lowerKey === 'leadsource' || lowerKey === 'campaign' || lowerKey === 'channel') {
-              lead.source = value;
-            } else if (lowerKey === 'notes' || lowerKey === 'remark' || lowerKey === 'remarks' || lowerKey === 'comment') {
-              lead.notes = value;
-            } else {
-              if (value && lead.custom_variables) {
-                lead.custom_variables[key] = value;
-              }
-            }
-          }
-
-          if (!lead.name && lead.phone) {
-            lead.name = `Lead +${lead.phone}`;
-          }
-
-          return lead;
-        });
-
-        resolve({ rows: normalizedRows, headers: rawHeaders });
-      } catch (err) {
-        reject(new Error(`Failed to parse file: ${err instanceof Error ? err.message : String(err)}`));
-      }
+export function mapLeadRows(records: SheetRow[], mapping: LeadMapping): RawLeadRow[] {
+  return records.map((row, index) => {
+    const mapped = Object.fromEntries(Object.entries(mapping).map(([field, header]) => [
+      field, header ? String(row[header] ?? '').trim() : '',
+    ]));
+    const { project, enquiry_date, whatsapp_permission, ...lead } = mapped;
+    const permission = whatsapp_permission?.toLowerCase().replace(/[ -]/g, '_');
+    const optIn = /^(yes|true|1|opted_in|allowed|consented)$/.test(permission || '');
+    const optOut = /^(no|false|0|opted_out|denied|unsubscribed)$/.test(permission || '');
+    return {
+      ...lead,
+      phone: normalizePhoneNumber(lead.phone),
+      fileRow: index + 2,
+      custom_variables: Object.fromEntries(Object.entries({
+        project,
+        enquiry_date,
+        enquiry_source: lead.source,
+        enquiry_property_type: lead.property_type || lead.configuration,
+        whatsapp_permission: optOut ? 'opted_out' : optIn ? 'opted_in' : undefined,
+      }).filter(([, value]) => value)),
     };
-
-    reader.onerror = () => reject(new Error('File reading failed.'));
-    reader.readAsArrayBuffer(file);
   });
+}
+
+export async function parseLeadFile(file: File) {
+  const workbook = XLSX.read(await file.arrayBuffer(), { type: 'array', raw: true });
+  const worksheet = workbook.Sheets[workbook.SheetNames[0]];
+  const records = worksheet ? XLSX.utils.sheet_to_json<SheetRow>(worksheet, { defval: '', raw: false }) : [];
+  const headers = Object.keys(records[0] || {});
+  const mapping: LeadMapping = {};
+  for (const [field, aliases] of Object.entries(importFields)) {
+    mapping[field as keyof LeadMapping] = headers.find(header =>
+      (aliases as readonly string[]).includes(header.toLowerCase().trim().replace(/[\s_-]+/g, '')),
+    ) || '';
+  }
+  return { records, headers, mapping, rows: mapLeadRows(records, mapping) };
 }
 
 /**
@@ -143,32 +133,25 @@ export async function executeLeadImport(
   const validRows = rawRows.filter(r => r.phone && r.phone.length >= 10);
   const phones = Array.from(new Set(validRows.map(r => r.phone as string)));
 
-  let existingContactsMap = new Map<string, any>();
-  if (phones.length > 0) {
-    const { data: contactsData } = await supabase
+  const existingContactsMap = new Map<string, any>();
+  const existingLeadsMap = new Map<string, any>();
+  for (let i = 0; i < phones.length; i += 75) {
+    const { data: contactsData, error } = await supabase
       .from('contacts')
       .select('id, phone_number, name, custom_variables')
-      .in('phone_number', phones);
-
-    if (contactsData) {
-      for (const ct of contactsData) {
-        existingContactsMap.set(ct.phone_number, ct);
-      }
-    }
-  }
-
-  let existingLeadsMap = new Map<string, any>();
-  if (existingContactsMap.size > 0) {
-    const contactIds = Array.from(existingContactsMap.values()).map(c => c.id);
-    const { data: leadsData } = await supabase
+      .in('phone_number', phones.slice(i, i + 75));
+    if (error) throw error;
+    for (const contact of contactsData || []) existingContactsMap.set(contact.phone_number, contact);
+    if (!contactsData?.length) continue;
+    const { data: leadsData, error: leadLookupError } = await supabase
       .from('crm_leads')
-      .select('id, contact_id, stage_id, custom_variables')
-      .in('contact_id', contactIds);
-
-    if (leadsData) {
-      for (const ld of leadsData) {
-        existingLeadsMap.set(ld.contact_id, ld);
-      }
+      .select('id, contact_id, title, budget, configuration, preferred_location, timeline, source, property_type, custom_variables')
+      .eq('is_archived', false)
+      .order('created_at', { ascending: false })
+      .in('contact_id', contactsData.map(contact => contact.id));
+    if (leadLookupError) throw leadLookupError;
+    for (const lead of leadsData || []) {
+      if (!existingLeadsMap.has(lead.contact_id)) existingLeadsMap.set(lead.contact_id, lead);
     }
   }
 
@@ -178,8 +161,8 @@ export async function executeLeadImport(
     const chunk = rawRows.slice(i, i + batchSize);
 
     for (let j = 0; j < chunk.length; j++) {
-      const rowIndex = i + j + 1;
       const row = chunk[j];
+      const rowIndex = row.fileRow || i + j + 2;
 
       if (!row.phone || row.phone.length < 10) {
         result.errors.push({
@@ -196,13 +179,21 @@ export async function executeLeadImport(
         const existingContact = existingContactsMap.get(phone);
 
         if (existingContact) {
-          if (options.duplicateMode === 'skip') {
+          const existingLead = existingLeadsMap.get(existingContact.id);
+          const importedPermission = row.custom_variables?.whatsapp_permission;
+          const existingPermission = existingContact.custom_variables?.whatsapp_permission;
+          if (importedPermission === 'opted_out' || (importedPermission === 'opted_in' && existingPermission !== 'opted_out' && (!existingLead || options.duplicateMode === 'update'))) {
+            const contactVariables = { ...existingContact.custom_variables, whatsapp_permission: importedPermission };
+            const { error } = await supabase.from('contacts').update({ custom_variables: contactVariables }).eq('id', existingContact.id);
+            if (error) throw error;
+            existingContact.custom_variables = contactVariables;
+          }
+          if (existingLead && options.duplicateMode === 'skip') {
             result.skippedCount++;
             continue;
           }
 
           // Update existing lead
-          const existingLead = existingLeadsMap.get(existingContact.id);
           if (existingLead) {
             const mergedCustom = {
               ...(existingLead.custom_variables || {}),
@@ -212,24 +203,28 @@ export async function executeLeadImport(
               ...(row.location ? { location: row.location } : {}),
             };
 
-            await supabase
+            const fields = {
+              title: row.name || existingLead.title,
+              budget: row.budget || existingLead.budget,
+              configuration: row.configuration || existingLead.configuration,
+              preferred_location: row.location || existingLead.preferred_location,
+              timeline: row.timeline || existingLead.timeline,
+              property_type: row.property_type || existingLead.property_type,
+              source: row.source || existingLead.source,
+              custom_variables: mergedCustom,
+              updated_at: new Date().toISOString(),
+            };
+            const { error } = await supabase
               .from('crm_leads')
-              .update({
-                title: name,
-                budget: row.budget || existingLead.budget,
-                configuration: row.configuration || existingLead.configuration,
-                preferred_location: row.location || existingLead.preferred_location,
-                timeline: row.timeline || existingLead.timeline,
-                source: row.source || existingLead.source,
-                custom_variables: mergedCustom,
-                updated_at: new Date().toISOString(),
-              })
+              .update(fields)
               .eq('id', existingLead.id);
+            if (error) throw error;
+            Object.assign(existingLead, fields);
 
             result.updatedCount++;
           } else {
             // Contact exists but lead was missing -> create lead
-            await supabase
+            const { data: inserted, error } = await supabase
               .from('crm_leads')
               .insert({
                 contact_id: existingContact.id,
@@ -237,12 +232,15 @@ export async function executeLeadImport(
                 title: name,
                 budget: row.budget || null,
                 configuration: row.configuration || null,
+                property_type: row.property_type || null,
                 preferred_location: row.location || null,
                 timeline: row.timeline || null,
                 source: row.source || 'Excel/CSV Import',
                 custom_variables: row.custom_variables || {},
                 position: 0,
-              });
+              }).select().single();
+            if (error) throw error;
+            existingLeadsMap.set(existingContact.id, inserted);
 
             result.insertedCount++;
           }
@@ -270,6 +268,7 @@ export async function executeLeadImport(
               title: name,
               budget: row.budget || null,
               configuration: row.configuration || null,
+              property_type: row.property_type || null,
               preferred_location: row.location || null,
               timeline: row.timeline || null,
               source: row.source || 'Excel/CSV Import',
@@ -279,6 +278,7 @@ export async function executeLeadImport(
             .select()
             .single();
 
+          existingContactsMap.set(phone, newContact);
           if (ldError) throw ldError;
 
           // Also insert initial note if provided
