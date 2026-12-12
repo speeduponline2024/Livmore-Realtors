@@ -398,16 +398,58 @@ Deno.serve(async (req: Request) => {
         }
       }
 
-      // Fetch Meta access token and OpenAI API key if available
+      const incomingMessages = Array.isArray(value.messages) ? value.messages : [];
+      if (!incomingMessages.length) {
+        return new Response(JSON.stringify({ success: true }), {
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      const background: Promise<unknown>[] = [];
+      const runInBackground = (task: Promise<unknown>) => {
+        const runtime = (globalThis as typeof globalThis & {
+          EdgeRuntime?: { waitUntil(task: Promise<unknown>): void };
+        }).EdgeRuntime;
+        if (runtime?.waitUntil) runtime.waitUntil(task);
+        else background.push(task);
+      };
+
+      const automationSettings = supabase.from("automation_settings")
+        .select("outbound_webhook_url, is_outbound_enabled").limit(1).maybeSingle();
+      const routing = Promise.resolve(automationSettings);
       const { data: metaConfig } = await supabase
         .from("meta_settings")
-        .select("access_token")
+        .select("access_token, phone_number_id")
         .limit(1)
         .maybeSingle();
       const metaAccessToken = metaConfig?.access_token;
+      const senderId = metaConfig?.phone_number_id;
+      const sendReceipt = async (messageId: string, typing = false) => {
+        if (!metaAccessToken || !/^\d+$/.test(senderId || "") ||
+            (value.metadata?.phone_number_id && value.metadata.phone_number_id !== senderId) ||
+            !/^wamid\.[A-Za-z0-9_+\/=.-]+$/.test(messageId)) return;
+
+        try {
+          const response = await fetch(`https://graph.facebook.com/v25.0/${senderId}/messages`, {
+            method: "POST",
+            headers: { Authorization: `Bearer ${metaAccessToken}`, "Content-Type": "application/json" },
+            signal: AbortSignal.timeout(3000),
+            body: JSON.stringify({
+              messaging_product: "whatsapp",
+              status: "read",
+              message_id: messageId,
+              ...(typing ? { typing_indicator: { type: "text" } } : {}),
+            }),
+          });
+          if (!response.ok) console.warn("WhatsApp read/typing request failed", response.status);
+        } catch {
+          console.warn("WhatsApp read/typing request did not complete");
+        }
+      };
+      for (const msg of incomingMessages) runInBackground(sendReceipt(msg.id));
 
       let openaiApiKey = Deno.env.get("OPENAI_API_KEY") || "";
-      if (!openaiApiKey) {
+      if (!openaiApiKey && incomingMessages.some((msg: { type?: string }) => msg.type === "image" || msg.type === "audio")) {
         const { data: elSettings } = await supabase
           .from("elevenlabs_settings")
           .select("openai_api_key")
@@ -417,8 +459,8 @@ Deno.serve(async (req: Request) => {
       }
 
       // Handle incoming messages
-      if (value.messages && value.messages.length > 0) {
-        for (const msg of value.messages) {
+      {
+        for (const msg of incomingMessages) {
           const fromPhone = msg.from; // e.g. "919876543210"
           const wamid = msg.id;
           const contactProfile = value.contacts?.find((c: { wa_id: string }) => c.wa_id === fromPhone);
@@ -845,17 +887,14 @@ Deno.serve(async (req: Request) => {
           } else if (skipAiForwarding) {
             console.log(`[Rate Limited] Skipping outbound webhook dispatch for contact ${contact.id} (${fromPhone}) - explanation already sent recently`);
           } else {
-            const { data: autoSettings } = await supabase
-              .from("automation_settings")
-              .select("outbound_webhook_url, is_outbound_enabled")
-              .limit(1)
-              .maybeSingle();
+            const { data: autoSettings } = await routing;
 
             if (autoSettings?.is_outbound_enabled && autoSettings?.outbound_webhook_url) {
-              try {
-                fetch(autoSettings.outbound_webhook_url, {
+                runInBackground(sendReceipt(wamid, true));
+                runInBackground(fetch(autoSettings.outbound_webhook_url, {
                   method: "POST",
                   headers: { "Content-Type": "application/json" },
+                  signal: AbortSignal.timeout(60000),
                   body: JSON.stringify({
                     event: "whatsapp_message_received",
                     timestamp: now.toISOString(),
@@ -878,15 +917,15 @@ Deno.serve(async (req: Request) => {
                       is_unsupported: isUnsupported,
                     },
                   }),
-                }).catch((e: Error) => console.error("Error forwarding to n8n webhook:", e));
-              } catch (err) {
-                console.error("n8n dispatch failed:", err);
-              }
+                }).then(response => {
+                  if (!response.ok) console.error("n8n rejected the WhatsApp webhook", response.status);
+                }).catch(() => console.error("WhatsApp webhook forwarding did not complete")));
             }
           }
         }
       }
 
+      await Promise.allSettled(background);
       return new Response(JSON.stringify({ success: true }), {
         status: 200,
         headers: { ...corsHeaders, "Content-Type": "application/json" },

@@ -1,5 +1,5 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
-import { dispatchRequirementAlerts, extractRequirementFields } from "./requirement-alerts.ts";
+import { dispatchRequirementAlerts, extractRequirementFields, shortenCallAgenda } from "./requirement-alerts.ts";
 import { normalizeTeamPhone, sendTeamWhatsAppText, teamWhatsAppRecipients } from "./team-whatsapp.ts";
 
 const corsHeaders = {
@@ -1202,6 +1202,9 @@ Deno.serve(async (req: Request) => {
         return { success: false, error: "Meta WhatsApp credentials not configured" };
       }
 
+      const isSiteVisit = appointmentType === "site_visit";
+      const isImmediateCall = !isSiteVisit && Date.parse(appointmentTime) <= Date.now() + 60_000;
+
       // 1. Generate WhatsApp conversation summary
       const contactId = contact?.id || lead?.contact_id;
       let chatSummary = "No prior WhatsApp conversation history.";
@@ -1211,10 +1214,10 @@ Deno.serve(async (req: Request) => {
           .from("messages")
           .select("body, direction, sender_type, created_at")
           .eq("contact_id", contactId)
-          .order("created_at", { ascending: true })
+          .order("created_at", { ascending: false })
           .limit(40);
 
-        const meaningfulMsgs = (messages || []).filter((m: any) => m.body && String(m.body).trim().length > 0);
+        const meaningfulMsgs = (messages || []).filter((m: any) => m.body && String(m.body).trim().length > 0).reverse();
         const inboundMsgs = meaningfulMsgs.filter((m: any) => m.direction === "inbound" || m.sender_type === "contact");
 
         if (meaningfulMsgs.length === 0) {
@@ -1227,6 +1230,8 @@ Deno.serve(async (req: Request) => {
           const customVars = (lead?.custom_variables && typeof lead.custom_variables === "object") ? lead.custom_variables : {};
           if (customVars.chat_summary && String(customVars.chat_summary).trim().length > 10) {
             chatSummary = String(customVars.chat_summary).trim();
+          } else if (isImmediateCall) {
+            chatSummary = `Latest customer message: "${inboundMsgs[inboundMsgs.length - 1].body.trim().slice(0, 150)}"`;
           } else {
             const { data: elSettings } = await supabaseClient
               .from("elevenlabs_settings")
@@ -1245,6 +1250,7 @@ Deno.serve(async (req: Request) => {
 
                 const aiRes = await fetch("https://api.openai.com/v1/chat/completions", {
                   method: "POST",
+                  signal: AbortSignal.timeout(2500),
                   headers: {
                     "Authorization": `Bearer ${openaiKey}`,
                     "Content-Type": "application/json",
@@ -1288,7 +1294,6 @@ Deno.serve(async (req: Request) => {
       const custName = contact?.name || lead?.title || `Lead ${contact?.phone_number || ""}`;
       const custPhone = contact?.phone_number || "Not provided";
       const formattedApptTime = formatHumanDateTime(appointmentTime);
-      const isSiteVisit = appointmentType === "site_visit";
       const stageName = lead?.stage?.name || lead?.stage_name || lead?.stage_slug || (isSiteVisit ? "Site Visit Scheduled" : "Call Scheduled");
 
       const mergedCustomVars: Record<string, any> = {
@@ -1308,10 +1313,13 @@ Deno.serve(async (req: Request) => {
         "meta_message_id", "wamid", "is_collected", "configuration", "budget",
         "preferred_location", "timeline", "location", "bhk"
       ]);
+      const agendaKeys = /^(?:(?:call(?:ing)?|callback|sales)[\s_-]+)?agenda$/i;
+      const agenda = Object.entries(mergedCustomVars).filter(([key]) => agendaKeys.test(key.trim()))
+        .map(([, value]) => shortenCallAgenda(value)).find(Boolean);
 
       const otherVarLines: string[] = [];
       for (const [k, v] of Object.entries(mergedCustomVars)) {
-        if (!ignoredVarKeys.has(k) && v !== null && v !== undefined && String(v).trim() !== "") {
+        if (!ignoredVarKeys.has(k) && !agendaKeys.test(k.trim()) && v !== null && v !== undefined && String(v).trim() !== "") {
           const displayKey = k.replace(/[_-]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
           otherVarLines.push(`• *${displayKey}:* ${String(v).trim()}`);
         }
@@ -1320,7 +1328,7 @@ Deno.serve(async (req: Request) => {
       // 3. Assemble Clean WhatsApp Message
       const headerTitle = isSiteVisit 
         ? `🏡 *NEW SITE VISIT SCHEDULED - LEAD ALERT*` 
-        : `🚨 *NEW CALL SCHEDULED - LEAD ALERT*`;
+        : isImmediateCall ? `🚨 *CALLBACK REQUESTED NOW - LEAD ALERT*` : `🚨 *NEW CALL SCHEDULED - LEAD ALERT*`;
       const apptLabel = isSiteVisit ? `Scheduled Site Visit Time` : `Scheduled Call Time`;
 
       let messageText = `${headerTitle}\n\n`;
@@ -1335,6 +1343,7 @@ Deno.serve(async (req: Request) => {
       messageText += `• *Budget:* ${budgetVal}\n`;
       messageText += `• *Preferred Location:* ${locationVal}\n`;
       messageText += `• *Timeline:* ${timelineVal}\n`;
+      if (!isSiteVisit && agenda) messageText += `• *Call Agenda:* ${agenda}\n`;
       if (otherVarLines.length > 0) {
         messageText += otherVarLines.slice(0, 8).join("\n") + "\n";
       }
@@ -1344,37 +1353,35 @@ Deno.serve(async (req: Request) => {
       messageText += `⚡ _Automated Appointment Alert via Livmore Realtors CRM_`;
 
       // 4. Dispatch via Meta WhatsApp Cloud API to ALL active recipients
-      const dispatchResults: Array<{ recipient: string; name?: string; success: boolean; message_id?: string; error?: string }> = [];
-
-      for (const recipient of recipients) {
+      const dispatchResults = await Promise.all(recipients.map(async recipient => {
         const cleanTeamPhone = normalizeTeamPhone(recipient.phone);
 
         try {
           const result = await sendTeamWhatsAppText(metaCreds, cleanTeamPhone, messageText);
           if (result.messageId) {
-            dispatchResults.push({
+            return {
               recipient: cleanTeamPhone,
               name: recipient.name,
               success: true,
               message_id: result.messageId,
-            });
+            };
           } else {
-            dispatchResults.push({
+            return {
               recipient: cleanTeamPhone,
               name: recipient.name,
               success: false,
               error: result.error,
-            });
+            };
           }
         } catch (postErr: any) {
-          dispatchResults.push({
+          return {
             recipient: cleanTeamPhone,
             name: recipient.name,
             success: false,
             error: postErr?.message || String(postErr),
-          });
+          };
         }
-      }
+      }));
 
       const successCount = dispatchResults.filter((r) => r.success).length;
 
@@ -5919,7 +5926,6 @@ Deno.serve(async (req: Request) => {
               p_lead_id: targetLeadId, p_fields: capturedFields,
             });
             if (error) throw error;
-            await dispatchRequirementAlerts(supabase, metaSettings, autoSettings, targetLeadId);
           }
         } catch (alertError) {
           console.error("Requirement alert processing failed", alertError);
@@ -5938,6 +5944,16 @@ Deno.serve(async (req: Request) => {
             callScheduleTime,
             incomingVars
           );
+          if (trustedRequirementUpdate && teamAlertResult?.success) {
+            // The callback alert already gave sales the lead details.
+            const { error: recordError } = await supabase.from("livmore_requirements")
+              .upsert({ lead_id: targetLeadId, fields: {} }, { onConflict: "lead_id", ignoreDuplicates: true });
+            if (recordError) throw recordError;
+            const { error: closeError } = await supabase.from("livmore_requirements")
+              .update({ processed_at: new Date().toISOString() })
+              .eq("lead_id", targetLeadId).is("processed_at", null);
+            if (closeError) throw closeError;
+          }
         } catch (alertErr) {
           console.error("[update_lead] Team call notification error:", alertErr);
         }

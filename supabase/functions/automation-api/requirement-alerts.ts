@@ -23,7 +23,17 @@ export function extractRequirementFields(variables: Record<string, unknown>): Re
   return result;
 }
 
-export async function dispatchRequirementAlerts(db: any, meta: any, automation: any, leadId?: string) {
+export function shortenCallAgenda(value: unknown): string {
+  if (typeof value !== "string") return "";
+  const lines = value.replace(/\*\*/g, "").split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  const summary = lines.slice(0, 2).join(" ").replace(/\s+/g, " ");
+  if (summary.length < 150) return lines.length <= 2 ? summary : summary + "…";
+  if (summary.length === 150 && lines.length <= 2) return summary;
+  const shortened = summary.slice(0, 149).replace(/\s+\S*$/, "").replace(/[,:;\s]+$/, "");
+  return (shortened || summary.slice(0, 149)) + "…";
+}
+
+export async function dispatchRequirementAlerts(db: any, meta: any, automation: any) {
   if (!meta?.phone_number_id || !meta?.access_token) return;
 
   const { data: allowed, error: recipientError } = await db.from("livmore_requirement_whatsapp_recipients").select("phone");
@@ -33,11 +43,7 @@ export async function dispatchRequirementAlerts(db: any, meta: any, automation: 
     .filter(phone => allowedPhones.has(phone));
   if (!phones.length) return;
 
-  let due = db.from("livmore_requirements").select("lead_id, fields")
-    .is("processed_at", null).not("captured_at", "is", null)
-    .order("attempted_at", { nullsFirst: true }).order("captured_at").limit(10);
-  if (leadId) due = due.eq("lead_id", leadId);
-  const { data: events, error } = await due;
+  const { data: events, error } = await db.rpc("livmore_due_requirements");
   if (error) throw error;
 
   for (const event of events || []) {
@@ -67,6 +73,10 @@ export async function dispatchRequirementAlerts(db: any, meta: any, automation: 
         .eq("contact_id", contact.id).eq("direction", "inbound")
         .gte("created_at", windowStart).limit(1).maybeSingle();
       if (!recent) return;
+
+      const { data: stillDue, error: dueError } = await db.rpc("livmore_due_requirements", { p_lead_id: event.lead_id });
+      if (dueError) throw dueError;
+      if (!stillDue?.length) return;
 
       const { data: claimed, error: claimError } = await db.from("livmore_requirement_deliveries")
         .update({ status: "sending" }).eq("lead_id", event.lead_id)
