@@ -29,12 +29,20 @@ export interface ImportResult {
   errors: Array<{ row: number; error: string; raw?: any }>;
 }
 
+export function getImportErrorMessage(error: unknown, fallback: string): string {
+  if (typeof error === 'object' && error !== null && 'message' in error &&
+      typeof error.message === 'string' && error.message.trim()) {
+    return error.message;
+  }
+  return typeof error === 'string' && error.trim() ? error : fallback;
+}
+
 /**
  * Standardize phone number to digits only with country code
  */
 export function normalizePhoneNumber(rawPhone: any): string {
   if (!rawPhone) return '';
-  const input = String(rawPhone).trim();
+  const input = String(rawPhone).trim().replace(/^p:\s*(?=\+)/i, '');
   if (!/^\+?[\d() .-]+$/.test(input)) return '';
   const digits = input.replace(/\D/g, '').replace(/^00/, '');
   if (digits.length < 10 || digits.length > 15) return '';
@@ -95,7 +103,18 @@ export function mapLeadRows(records: SheetRow[], mapping: LeadMapping): RawLeadR
 }
 
 export async function parseLeadFile(file: File) {
-  const workbook = XLSX.read(await file.arrayBuffer(), { type: 'array', raw: true });
+  const bytes = await file.arrayBuffer();
+  let csvText: string | undefined;
+  if (file.name.toLowerCase().endsWith('.csv')) {
+    try {
+      csvText = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    } catch {
+      // Let SheetJS handle legacy encodings and UTF-16 files from Excel.
+    }
+  }
+  const workbook = csvText === undefined
+    ? XLSX.read(bytes, { type: 'array', raw: true })
+    : XLSX.read(csvText, { type: 'string', raw: true });
   const worksheet = workbook.Sheets[workbook.SheetNames[0]];
   const records = worksheet ? XLSX.utils.sheet_to_json<SheetRow>(worksheet, { defval: '', raw: false }) : [];
   const headers = Object.keys(records[0] || {});
@@ -295,7 +314,7 @@ export async function executeLeadImport(
           result.insertedCount++;
         }
       } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : String(err);
+        const msg = getImportErrorMessage(err, 'Could not save this row.');
         result.errors.push({
           row: rowIndex,
           error: msg,

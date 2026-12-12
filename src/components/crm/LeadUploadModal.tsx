@@ -13,7 +13,7 @@ import {
   ArrowRight
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
-import { parseLeadFile, executeLeadImport, importFields, mapLeadRows, type LeadMapping, type ImportResult } from '@/lib/leadImport';
+import { parseLeadFile, executeLeadImport, getImportErrorMessage, importFields, mapLeadRows, type LeadMapping, type ImportResult } from '@/lib/leadImport';
 import { useToast } from '@/context/ToastContext';
 import type { CrmStage } from '@/types/database';
 
@@ -145,7 +145,7 @@ export const LeadUploadModal: React.FC<LeadUploadModalProps> = ({
       onSuccess?.();
       onUploadSuccess?.();
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Import failed';
+      const msg = getImportErrorMessage(err, 'Import failed.');
       toastError(`Import error: ${msg}`);
     } finally {
       setIsImporting(false);

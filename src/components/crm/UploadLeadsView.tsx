@@ -10,7 +10,7 @@ import {
   ArrowRight,
   Kanban
 } from 'lucide-react';
-import { parseLeadFile, executeLeadImport, type RawLeadRow, type ImportResult } from '@/lib/leadImport';
+import { parseLeadFile, executeLeadImport, getImportErrorMessage, type RawLeadRow, type ImportResult } from '@/lib/leadImport';
 import { supabase } from '@/lib/supabase';
 import { useToast } from '@/context/ToastContext';
 import type { CrmStage } from '@/types/database';
@@ -106,7 +106,7 @@ export const UploadLeadsView: React.FC<UploadLeadsViewProps> = ({ onGoToPipeline
       setImportResult(result);
       toastSuccess(`Import complete: ${result.insertedCount} leads created, ${result.updatedCount} updated, ${result.skippedCount} skipped.`);
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Import failed';
+      const msg = getImportErrorMessage(err, 'Import failed.');
       toastError(`Import error: ${msg}`);
     } finally {
       setIsImporting(false);
