@@ -1,4 +1,6 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { dispatchRequirementAlerts, extractRequirementFields } from "./requirement-alerts.ts";
+import { normalizeTeamPhone, sendTeamWhatsAppText, teamWhatsAppRecipients } from "./team-whatsapp.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -1185,27 +1187,7 @@ Deno.serve(async (req: Request) => {
         return { skipped: true, reason: "Team notifications globally disabled" };
       }
 
-      // Collect all active recipients
-      let recipients: Array<{ id?: string; name?: string; phone: string }> = [];
-
-      if (Array.isArray(autoCfg?.team_notification_recipients) && autoCfg.team_notification_recipients.length > 0) {
-        recipients = autoCfg.team_notification_recipients
-          .filter((r: any) => r && r.is_enabled !== false && String(r.phone || "").trim().length > 0)
-          .map((r: any) => ({
-            id: r.id,
-            name: r.name || "Team Member",
-            phone: String(r.phone).trim(),
-          }));
-      }
-
-      // Fallback to legacy single phone if no recipients in array
-      if (recipients.length === 0 && autoCfg?.team_call_notification_phone) {
-        recipients.push({
-          id: "default",
-          name: "Team Lead",
-          phone: String(autoCfg.team_call_notification_phone).trim(),
-        });
-      }
+      const recipients = teamWhatsAppRecipients(autoCfg);
 
       if (recipients.length === 0) {
         console.log("[Team Alert] Notification skipped: No active team member numbers configured.");
@@ -1365,46 +1347,23 @@ Deno.serve(async (req: Request) => {
       const dispatchResults: Array<{ recipient: string; name?: string; success: boolean; message_id?: string; error?: string }> = [];
 
       for (const recipient of recipients) {
-        let cleanTeamPhone = String(recipient.phone).replace(/\D/g, "");
-        if (cleanTeamPhone.length === 10) {
-          cleanTeamPhone = `91${cleanTeamPhone}`;
-        }
+        const cleanTeamPhone = normalizeTeamPhone(recipient.phone);
 
         try {
-          const metaRes = await fetch(`https://graph.facebook.com/v21.0/${phoneNumberId}/messages`, {
-            method: "POST",
-            headers: {
-              "Authorization": `Bearer ${accessToken}`,
-              "Content-Type": "application/json",
-            },
-            body: JSON.stringify({
-              messaging_product: "whatsapp",
-              recipient_type: "individual",
-              to: cleanTeamPhone,
-              type: "text",
-              text: {
-                preview_url: false,
-                body: messageText,
-              },
-            }),
-          });
-
-          const metaData = await metaRes.json();
-          if (metaRes.ok && metaData.messages?.[0]?.id) {
-            console.log(`[Team Alert] Sent ${appointmentType} notification to ${recipient.name || ""} (${cleanTeamPhone}). WAMID: ${metaData.messages[0].id}`);
+          const result = await sendTeamWhatsAppText(metaCreds, cleanTeamPhone, messageText);
+          if (result.messageId) {
             dispatchResults.push({
               recipient: cleanTeamPhone,
               name: recipient.name,
               success: true,
-              message_id: metaData.messages[0].id,
+              message_id: result.messageId,
             });
           } else {
-            console.warn(`[Team Alert] Meta API failed for ${cleanTeamPhone}:`, metaData);
             dispatchResults.push({
               recipient: cleanTeamPhone,
               name: recipient.name,
               success: false,
-              error: metaData?.error?.message || "Meta API dispatch error",
+              error: result.error,
             });
           }
         } catch (postErr: any) {
@@ -1552,6 +1511,38 @@ Deno.serve(async (req: Request) => {
     const normalizedAction = rawAction.toLowerCase().replace(/[\s\-_]+/g, "_");
 
     let action = rawAction;
+    const isBroadcast = normalizedAction === "broadcast_template";
+    let campaignLead: any = null;
+    let campaign: string | null = null;
+    if (isBroadcast) {
+      const fail = (error: string, status: number) => new Response(JSON.stringify({ success: false, error }), {
+        status, headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+      const operatorIds = (Deno.env.get("LIVMORE_BROADCAST_OPERATOR_IDS") || "").split(",").map(value => value.trim());
+      const { data } = await supabase.auth.getUser(bearerToken);
+      if (!data.user || !operatorIds.includes(data.user.id)) return fail("Broadcast permission required", 403);
+      const code = typeof body.campaign === "string" ? body.campaign.trim().toLowerCase() : "";
+      if (!/^[a-z0-9][a-z0-9-]{2,63}$/.test(code) || body.confirmed !== true ||
+          !/^[a-z0-9_]{1,128}$/.test(body.template_name || "") ||
+          !/^[a-z]{2,3}(?:_[A-Z]{2})?$/.test(body.language_code || "") ||
+          !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(body.lead_id || "")) {
+        return fail("Campaign code, recipient, template, and confirmation are required", 400);
+      }
+      const { data: lead, error } = await supabase.from("crm_leads")
+        .select("*, contact:contacts(id,name,phone_number,custom_variables), stage:crm_stages(name,slug)")
+        .eq("id", body.lead_id).eq("is_archived", false).maybeSingle();
+      if (error) return fail("Could not verify lead eligibility", 503);
+      if (!lead?.contact || lead.contact.custom_variables?.whatsapp_permission !== "opted_in" ||
+          lead.custom_variables?.whatsapp_permission === "opted_out" ||
+          lead.custom_variables?.disable_followup === true ||
+          /^(do[-_]not[-_]contact|opted[-_]out|lost|converted|closed[-_]won)$/.test(lead.stage?.slug || "")) {
+        return fail("Lead is ineligible for this broadcast", 422);
+      }
+      campaign = code;
+      campaignLead = lead;
+      body = { template_name: body.template_name, language_code: body.language_code, phone_number: lead.contact.phone_number };
+      action = "send_template";
+    }
     if (
       normalizedAction === "process_followup_action" ||
       normalizedAction === "process_follow_up_action" ||
@@ -2125,7 +2116,7 @@ Deno.serve(async (req: Request) => {
           .eq("id", resolvedLeadId)
           .maybeSingle();
         if (leadData) {
-          finalPhone = leadData.contact?.phone_number;
+          finalPhone = (leadData.contact as unknown as { phone_number?: string } | null)?.phone_number;
           resolvedContactId = leadData.contact_id;
         }
       }
@@ -2221,11 +2212,11 @@ Deno.serve(async (req: Request) => {
 
         while (nextUrl && pagesCount < maxPages) {
           pagesCount++;
-          const metaRes = await fetch(nextUrl, {
+          const metaRes: Response = await fetch(nextUrl, {
             headers: { Authorization: `Bearer ${accessToken}` },
           });
 
-          const metaData = await metaRes.json();
+          const metaData: { data?: unknown[]; paging?: { next?: string }; error?: Record<string, unknown> } = await metaRes.json();
 
           if (!metaRes.ok) {
             const errorMsg = metaData.error?.message || "Failed to fetch templates from Meta Cloud API";
@@ -2656,6 +2647,36 @@ Deno.serve(async (req: Request) => {
         });
       }
 
+      let approvedTemplate: any = null;
+      if (isBroadcast) {
+        const query = new URLSearchParams({ name: template_name, fields: "name,language,status,components", limit: "100" });
+        const approvedResponse = await fetch(`https://graph.facebook.com/v21.0/${metaSettings.waba_id}/message_templates?${query}`, {
+          headers: { Authorization: `Bearer ${accessToken}` },
+          signal: AbortSignal.timeout(10000),
+        });
+        const approved = await approvedResponse.json();
+        approvedTemplate = approved.data?.find((item: any) =>
+          item.name === template_name && item.language === language_code && item.status === "APPROVED",
+        );
+        if (!approvedResponse.ok || !approvedTemplate) {
+          return new Response(JSON.stringify({ error: "Could not verify this approved template and language in Meta" }), {
+            status: 422, headers: { ...corsHeaders, "Content-Type": "application/json" },
+          });
+        }
+        const header = approvedTemplate.components?.find((item: any) => item.type === "HEADER");
+        const buttons = approvedTemplate.components?.find((item: any) => item.type === "BUTTONS")?.buttons || [];
+        const bodyText = approvedTemplate.components?.find((item: any) => item.type === "BODY")?.text || "";
+        const placeholders = [...new Set<string>(bodyText.match(/\{\{\s*[^}]+\s*\}\}/g) || [])];
+        if (header?.text?.includes("{{") || placeholders.some(value => !/^\{\{\d+\}\}$/.test(value)) ||
+            buttons.some((button: any) => button.type === "COPY_CODE" || button.url?.includes("{{"))) {
+          return new Response(JSON.stringify({ error: "This template needs a named, header, or button parameter. Select a template with positional body variables and static buttons." }), {
+            status: 422, headers: { ...corsHeaders, "Content-Type": "application/json" },
+          });
+        }
+        body.expected_variables_count = placeholders.length;
+        body.header_type = header?.format || "NONE";
+      }
+
       // Look up template mapping from template_mappings table
       const { data: tplMapping } = await supabase
         .from("template_mappings")
@@ -2840,14 +2861,14 @@ Deno.serve(async (req: Request) => {
           rawVars = {};
         } else if (!rawVars || (typeof rawVars === "object" && Object.keys(rawVars).length === 0)) {
           const last10 = cleanPhone.slice(-10);
-          const { data: contactData } = await supabase
+          const contactData = campaignLead?.contact || (await supabase
             .from("contacts")
             .select("id, name, phone_number")
             .or(`phone_number.eq.${cleanPhone},phone_number.ilike.%${last10}%`)
-            .maybeSingle();
+            .maybeSingle()).data;
 
-          let leadData: any = null;
-          if (contactData) {
+          let leadData: any = campaignLead;
+          if (contactData && !leadData) {
             const { data: lData } = await supabase
               .from("crm_leads")
               .select("*, stage:crm_stages(*)")
@@ -3002,11 +3023,21 @@ Deno.serve(async (req: Request) => {
       }
 
       const preferredLang = language_code || body.language || tplMapping?.language || (template_name === "welcome_final_u" ? "en_IN" : "en");
-      const candidateLangs = [preferredLang, "en_IN", "en", "en_US"];
+      const candidateLangs = isBroadcast ? [preferredLang] : [preferredLang, "en_IN", "en", "en_US"];
       const uniqueLangs = Array.from(new Set(candidateLangs));
 
       const now = new Date().toISOString();
       let renderedBodyText = body.rendered_body || body.message;
+      if (isBroadcast) {
+        const parameters = (resolvedComponents.find(component => component.type === "body")?.parameters || []) as { text?: string }[];
+        if (parameters.some(parameter => !parameter.text || parameter.text === "-")) {
+          return new Response(JSON.stringify({ error: "One or more mapped template variables are missing for this lead" }), {
+            status: 422, headers: { ...corsHeaders, "Content-Type": "application/json" },
+          });
+        }
+        renderedBodyText = String(approvedTemplate.components?.find((item: any) => item.type === "BODY")?.text || "")
+          .replace(/\{\{(\d+)\}\}/g, (_match, slot) => parameters[Number(slot) - 1]?.text || "");
+      }
       if (!renderedBodyText) {
         renderedBodyText = await resolveTemplateFullText(
           metaSettings?.waba_id,
@@ -3041,7 +3072,7 @@ Deno.serve(async (req: Request) => {
       }
 
       // 1.5 De-duplication Guard (60 seconds) for template send
-      if (contact?.id && !body.force) {
+      if (contact?.id && !body.force && !isBroadcast) {
         const sixtySecsAgo = new Date(Date.now() - 60 * 1000).toISOString();
         const { data: recentTemplate } = await supabase
           .from("messages")
@@ -3063,6 +3094,52 @@ Deno.serve(async (req: Request) => {
           }), {
             status: 200,
             headers: { ...corsHeaders, "Content-Type": "application/json" },
+          });
+        }
+      }
+
+      const saveBroadcastResult = async (status: "accepted" | "failed", messageId: string | null, error: string | null) => {
+        if (!campaign) return;
+        const { error: saveError } = await supabase.from("livmore_broadcast_sends").update({
+          status, meta_message_id: messageId, error,
+        }).eq("campaign", campaign).eq("contact_id", contact.id);
+        if (saveError) console.error("Broadcast status could not be saved", saveError.code);
+      };
+
+      if (campaign) {
+        const { error: campaignError } = await supabase.from("livmore_broadcast_campaigns")
+          .upsert({ code: campaign, template_name, language_code }, { onConflict: "code", ignoreDuplicates: true });
+        const { data: existingCampaign } = await supabase.from("livmore_broadcast_campaigns")
+          .select("template_name, language_code").eq("code", campaign).maybeSingle();
+        if (campaignError || !existingCampaign || existingCampaign.template_name !== template_name || existingCampaign.language_code !== language_code) {
+          return new Response(JSON.stringify({ error: "This campaign code could not be reserved for the selected template and language" }), {
+            status: 409, headers: { ...corsHeaders, "Content-Type": "application/json" },
+          });
+        }
+        const { error: claimError } = await supabase.from("livmore_broadcast_sends").insert({
+          campaign, contact_id: contact.id, template_name, language_code,
+        });
+        if (claimError) {
+          const { data: previous } = await supabase.from("livmore_broadcast_sends")
+            .select("status, template_name, language_code").eq("campaign", campaign).eq("contact_id", contact.id).maybeSingle();
+          if (previous?.status === "accepted" && previous.template_name === template_name && previous.language_code === language_code) {
+            return new Response(JSON.stringify({ success: true, skipped_duplicate: true }), {
+              headers: { ...corsHeaders, "Content-Type": "application/json" },
+            });
+          }
+          return new Response(JSON.stringify({ error: previous
+            ? `Campaign record already exists (${previous.status}). Confirm its outcome before retrying.`
+            : "Could not reserve this campaign recipient" }), {
+            status: 409, headers: { ...corsHeaders, "Content-Type": "application/json" },
+          });
+        }
+        const { data: currentContact } = await supabase.from("contacts").select("custom_variables").eq("id", contact.id).maybeSingle();
+        const { data: optOut, error: optOutError } = await supabase.from("livmore_whatsapp_opt_outs")
+          .select("contact_id").eq("contact_id", contact.id).maybeSingle();
+        if (optOutError || optOut || currentContact?.custom_variables?.whatsapp_permission !== "opted_in") {
+          await saveBroadcastResult("failed", null, "WhatsApp permission unavailable at send time");
+          return new Response(JSON.stringify({ error: "WhatsApp permission unavailable at send time" }), {
+            status: 422, headers: { ...corsHeaders, "Content-Type": "application/json" },
           });
         }
       }
@@ -3089,10 +3166,10 @@ Deno.serve(async (req: Request) => {
         }
 
         lastPayloadSent = payload;
-        console.log(`[send_template] Sending Meta Payload to ${cleanPhone} (Template: ${template_name}, Media: ${finalMediaUrl || 'NONE'}):`, JSON.stringify(payload));
 
         metaRes = await fetch(`https://graph.facebook.com/v21.0/${phoneNumberId}/messages`, {
           method: "POST",
+          ...(isBroadcast ? { signal: AbortSignal.timeout(12000) } : {}),
           headers: {
             Authorization: `Bearer ${accessToken}`,
             "Content-Type": "application/json",
@@ -3122,6 +3199,7 @@ Deno.serve(async (req: Request) => {
         if (errObj?.code) {
           fullErrMsg = `[Meta Error ${errObj.code}] ${fullErrMsg}`;
         }
+        if (metaRes?.status < 500) await saveBroadcastResult("failed", null, fullErrMsg);
 
         // Persist the failed message with reason in database
         const { data: failedMsg } = await supabase
@@ -3178,6 +3256,12 @@ Deno.serve(async (req: Request) => {
       }
 
       const wamid = metaData.messages?.[0]?.id;
+      if (campaign && !wamid) {
+        return new Response(JSON.stringify({ error: "Meta returned no message ID. Verify the campaign record before retrying." }), {
+          status: 502, headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+      await saveBroadcastResult("accepted", wamid || null, null);
 
       await supabase
         .from("conversations")
@@ -3214,7 +3298,7 @@ Deno.serve(async (req: Request) => {
         .single();
 
       // Resolve full template text and sync to n8n_chat_histories
-      const fullTemplateText = await resolveTemplateFullText(
+      const fullTemplateText = isBroadcast ? renderedBodyText : await resolveTemplateFullText(
         metaSettings?.waba_id,
         metaSettings?.access_token,
         template_name,
@@ -3374,6 +3458,10 @@ Deno.serve(async (req: Request) => {
 
       if (!contact && !lead && !cleanPhone) {
         return { error: "Contact or Lead or phone_number not found", status: 404 };
+      }
+      if (contact?.custom_variables?.whatsapp_permission === "opted_out" ||
+        lead?.custom_variables?.whatsapp_permission === "opted_out") {
+        return { success: true, skipped: true, message: "Lead opted out of WhatsApp follow-up" };
       }
 
       // 3. Per-Lead & Per-Phone Cooldown Guard (120 seconds): Prevent multiple triggers for the same lead or phone within 120 seconds
@@ -3792,7 +3880,11 @@ Deno.serve(async (req: Request) => {
 
       const cachedCalls = recentCallLogs || [];
 
-      for (const lead of leads) {
+      type FollowupLead = Omit<(typeof leads)[number], "contact" | "stage"> & {
+        contact: { id: string; name: string | null; phone_number: string; last_message_at: string | null } | null;
+        stage: { id: string; name: string; slug: string } | null;
+      };
+      for (const lead of leads as unknown as FollowupLead[]) {
         const stageSlug = (lead.stage?.slug || "").toLowerCase();
         const stageName = (lead.stage?.name || "").toLowerCase();
 
@@ -4200,6 +4292,12 @@ Deno.serve(async (req: Request) => {
       }
 
       const executionResult: Record<string, any> = { follow_up_type };
+      if (follow_up_type !== "none" && (contact?.custom_variables?.whatsapp_permission === "opted_out" ||
+        lead?.custom_variables?.whatsapp_permission === "opted_out")) {
+        return new Response(JSON.stringify({ success: true, skipped: true, message: "Lead opted out of follow-up" }), {
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
 
       // EXECUTE ACTION 1: TEMPLATE
       if (follow_up_type === "template") {
@@ -5323,7 +5421,7 @@ Deno.serve(async (req: Request) => {
                   metaSettings?.waba_id,
                   accessToken,
                   templateName,
-                  resolvedVars || rawVariables || null,
+                  templateVars || null,
                   `[Template: ${templateName}]`
                 );
 
@@ -5369,7 +5467,7 @@ Deno.serve(async (req: Request) => {
                     template_data: {
                       language: matchedLang,
                       components: resolvedComponents,
-                      variables: resolvedVars || rawVariables || null,
+                      variables: templateVars || null,
                     },
                     status: "sent",
                   });
@@ -5538,6 +5636,18 @@ Deno.serve(async (req: Request) => {
         }
       }
 
+      const alertKey = Deno.env.get("LIVMORE_REQUIREMENT_AGENT_KEY");
+      const trustedRequirementUpdate = Boolean(alertKey && req.headers.get("x-requirement-alert-key") === alertKey);
+      const capturedFields = trustedRequirementUpdate ? extractRequirementFields(incomingVars) : {};
+      if (trustedRequirementUpdate) {
+        for (const [column, field] of [
+          ["property_type", "property_type"], ["configuration", "configuration"],
+          ["budget", "budget"], ["preferred_location", "location"], ["timeline", "timeline"],
+        ]) {
+          if (capturedFields[field]) incomingVars[column] = capturedFields[field];
+        }
+      }
+
       const updates: Record<string, unknown> = {
         updated_at: new Date().toISOString(),
       };
@@ -5696,7 +5806,7 @@ Deno.serve(async (req: Request) => {
             .maybeSingle();
 
           if (elSettings?.is_auto_calling_enabled && elSettings?.api_key && elSettings?.agent_id && elSettings?.agent_phone_number_id) {
-            const targetPhone = curLead.contact?.phone_number || cleanPhone;
+            const targetPhone = curLead.contact?.phone_number || parseAndSanitizePhoneNumber(phone_number).primaryPhone;
             if (targetPhone) {
               const callResult = await executeElevenLabsCall(targetLeadId, targetPhone, elSettings);
               if (!callResult.success && !callResult.skipped) {
@@ -5799,6 +5909,22 @@ Deno.serve(async (req: Request) => {
       }
 
       // Notify Team Members via WhatsApp when call time or site visit is scheduled or updated
+      if (Object.keys(capturedFields).length && curLead.contact?.custom_variables?.whatsapp_permission !== "opted_out") {
+        try {
+          const { data: inbound } = await supabase.from("messages").select("id")
+            .eq("contact_id", curLead.contact_id).eq("direction", "inbound")
+            .gte("created_at", new Date(Date.now() - 15 * 60_000).toISOString()).limit(1).maybeSingle();
+          if (inbound) {
+            const { error } = await supabase.rpc("livmore_capture_requirement", {
+              p_lead_id: targetLeadId, p_fields: capturedFields,
+            });
+            if (error) throw error;
+            await dispatchRequirementAlerts(supabase, metaSettings, autoSettings, targetLeadId);
+          }
+        } catch (alertError) {
+          console.error("Requirement alert processing failed", alertError);
+        }
+      }
       let teamAlertResult: any = null;
       if (callScheduleTime) {
         try {
@@ -6352,6 +6478,11 @@ Be strictly factual, unambiguous, and concise (max 3-4 sentences).`,
 
     // Action 6B: Dispatch Due Scheduled Calls (preferred_call_time <= NOW) & Reconcile Orphaned In-Progress Calls
     if (action === "dispatch_due_calls") {
+      try {
+        await dispatchRequirementAlerts(supabase, metaSettings, autoSettings);
+      } catch (alertError) {
+        console.error("Pending requirement alert processing failed", alertError);
+      }
       const force = body.force ?? false;
 
       // Sync followup_webhook_url to automation_settings if passed from UI
@@ -6502,7 +6633,9 @@ Be strictly factual, unambiguous, and concise (max 3-4 sentences).`,
 
       const dispatchResults = [];
       for (const lead of dueLeads || []) {
-        const phone = lead.contact?.phone_number;
+        const contact = lead.contact as unknown as { phone_number?: string; name?: string } | null;
+        const phone = contact?.phone_number;
+        if (!phone) continue;
         // Lock lead status immediately to prevent duplicate runs
         await supabase
           .from("crm_leads")
@@ -6525,7 +6658,7 @@ Be strictly factual, unambiguous, and concise (max 3-4 sentences).`,
         }
         dispatchResults.push({
           lead_id: lead.id,
-          title: lead.title || lead.contact?.name,
+          title: lead.title || contact?.name,
           phone: phone,
           ...res,
         });

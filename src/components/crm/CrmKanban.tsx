@@ -42,6 +42,7 @@ import { LeadProfileModal } from '@/components/crm/LeadProfileModal';
 import { ConfirmationModal } from '@/components/ui/ConfirmationModal';
 import { ExportLeadsModal } from '@/components/crm/ExportLeadsModal';
 import { LeadUploadModal } from '@/components/crm/LeadUploadModal';
+import { BroadcastModal } from '@/components/crm/BroadcastModal';
 import { useToast } from '@/context/ToastContext';
 import { canDeleteRecords, canEditRecords, type AuthUser } from '@/lib/auth';
 import type { CrmLead, CrmStage, Contact } from '@/types/database';
@@ -169,6 +170,7 @@ export const CrmKanban: React.FC<CrmKanbanProps> = ({
   const [isReorderStagesModalOpen, setIsReorderStagesModalOpen] = useState(false);
   const [isExportModalOpen, setIsExportModalOpen] = useState(false);
   const [isUploadModalOpen, setIsUploadModalOpen] = useState(false);
+  const [isBroadcastOpen, setIsBroadcastOpen] = useState(false);
   const [showArchived, setShowArchived] = useState(false);
   const [leadToArchive, setLeadToArchive] = useState<CrmLead | null>(null);
   const [activeMoveStageMenuLeadId, setActiveMoveStageMenuLeadId] = useState<string | null>(null);
@@ -948,6 +950,12 @@ export const CrmKanban: React.FC<CrmKanbanProps> = ({
             <Upload className="w-3.5 h-3.5 text-primary" />
             <span>Import Leads</span>
           </button>
+          {!showArchived && canEditRecords(currentUser) && (
+            <button type="button" onClick={() => setIsBroadcastOpen(true)}
+              className="px-3 py-2 bg-card/70 hover:bg-accent border border-border text-foreground rounded-xl text-xs font-medium shrink-0">
+              WhatsApp broadcast
+            </button>
+          )}
 
           <button
             type="button"
@@ -2011,6 +2019,10 @@ export const CrmKanban: React.FC<CrmKanbanProps> = ({
             fetchData();
           }}
         />
+      )}
+      {isBroadcastOpen && (
+        <BroadcastModal leads={filteredLeads.filter(lead => !activeStageFilter || lead.stage_id === activeStageFilter)}
+          onClose={() => setIsBroadcastOpen(false)} />
       )}
 
     </div>

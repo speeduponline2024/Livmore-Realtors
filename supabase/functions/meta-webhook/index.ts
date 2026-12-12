@@ -191,7 +191,7 @@ async function transcribeAudioWithWhisper(
     else if (cleanMime.includes("wav")) ext = "wav";
 
     const formData = new FormData();
-    const audioBlob = new Blob([audioBuffer], { type: cleanMime });
+    const audioBlob = new Blob([new Uint8Array(audioBuffer)], { type: cleanMime });
     formData.append("file", audioBlob, `voice_note.${ext}`);
     formData.append("model", "whisper-1");
     formData.append("prompt", "Real estate inquiry, property details, site visit, customer voice note.");
@@ -325,14 +325,24 @@ Deno.serve(async (req: Request) => {
       });
     }
 
-    console.warn("Meta webhook verification failed. Expected:", expectedToken, "Got:", token);
+    console.warn("Meta webhook verification failed");
     return new Response("Forbidden", { status: 403 });
   }
 
   // 2. Incoming Meta Webhook Event (POST)
   if (req.method === "POST") {
     try {
-      const payload = await req.json();
+      const rawBody = await req.arrayBuffer();
+      const secret = Deno.env.get("LIVMORE_META_APP_SECRET");
+      if (secret) {
+        const signed = /^sha256=([a-f0-9]{64})$/i.exec(req.headers.get("x-hub-signature-256") || "");
+        const signature = signed && Uint8Array.from(signed[1].match(/../g)!, value => Number.parseInt(value, 16));
+        const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
+        if (!signature || !await crypto.subtle.verify("HMAC", key, signature, rawBody)) {
+          return new Response("Invalid webhook signature", { status: 403 });
+        }
+      }
+      const payload = JSON.parse(new TextDecoder().decode(rawBody));
 
       // Check if this is a WhatsApp status update or message event
       const entry = payload?.entry?.[0];
@@ -496,7 +506,7 @@ Deno.serve(async (req: Request) => {
                 supabase,
                 msg.image.id,
                 metaAccessToken,
-                mediaType
+                mediaType ?? undefined
               );
               mediaUrl = stored.publicUrl;
               if (stored.mimeType) mediaType = stored.mimeType;
@@ -506,7 +516,7 @@ Deno.serve(async (req: Request) => {
                 imageAnalysis = await analyzeImageWithVision(
                   stored.publicUrl,
                   stored.buffer,
-                  mediaType,
+                  mediaType || "image/jpeg",
                   caption,
                   openaiApiKey
                 );
@@ -530,7 +540,7 @@ Deno.serve(async (req: Request) => {
                 supabase,
                 msg.video.id,
                 metaAccessToken,
-                mediaType
+                mediaType ?? undefined
               );
               mediaUrl = stored.publicUrl;
               if (stored.mimeType) mediaType = stored.mimeType;
@@ -547,7 +557,7 @@ Deno.serve(async (req: Request) => {
                 supabase,
                 msg.audio.id,
                 metaAccessToken,
-                mediaType
+                mediaType ?? undefined
               );
               mediaUrl = stored.publicUrl;
               if (stored.mimeType) mediaType = stored.mimeType;
@@ -556,7 +566,7 @@ Deno.serve(async (req: Request) => {
               if (openaiApiKey && stored.buffer) {
                 audioTranscript = await transcribeAudioWithWhisper(
                   stored.buffer,
-                  mediaType,
+                  mediaType || "audio/ogg",
                   openaiApiKey
                 );
               }
@@ -578,7 +588,7 @@ Deno.serve(async (req: Request) => {
                 supabase,
                 msg.document.id,
                 metaAccessToken,
-                mediaType,
+                mediaType ?? undefined,
                 docFilename
               );
               mediaUrl = stored.publicUrl;
@@ -595,7 +605,7 @@ Deno.serve(async (req: Request) => {
                 supabase,
                 msg.sticker.id,
                 metaAccessToken,
-                mediaType
+                mediaType ?? undefined
               );
               mediaUrl = stored.publicUrl;
               if (stored.mimeType) mediaType = stored.mimeType;
@@ -731,6 +741,31 @@ Deno.serve(async (req: Request) => {
             status: "delivered",
           });
 
+          const optedOut = /^(?:stop|unsubscribe|opt[ -]?out|stop messaging me|please stop messaging me|do not contact me|don't contact me|stop sending messages)[.!\s]*$/i.test(body.trim());
+          const timestamp = Number(msg.timestamp);
+          if (secret && Number.isFinite(timestamp) && timestamp > 0) {
+            const { error } = await supabase.rpc("livmore_record_inbound", {
+              p_contact_id: contact.id,
+              p_received_at: new Date(timestamp * 1000).toISOString(),
+              p_opted_out: optedOut,
+            });
+            if (error) console.error("Failed to persist a verified WhatsApp message", error.code);
+          }
+          if (optedOut) {
+            if (!secret) {
+              const { error } = await supabase.from("livmore_whatsapp_opt_outs")
+                .upsert({ contact_id: contact.id }, { onConflict: "contact_id", ignoreDuplicates: true });
+              if (error) console.error("Failed to record a WhatsApp opt-out", error.code);
+            }
+            const { error: contactError } = await supabase.from("contacts").update({
+              custom_variables: { ...contact.custom_variables, whatsapp_permission: "opted_out" },
+            }).eq("id", contact.id);
+            if (contactError) console.error("Failed to reflect WhatsApp opt-out in CRM");
+          }
+          const { data: salesRecipient } = await supabase.from("livmore_requirement_whatsapp_recipients")
+            .select("phone").eq("phone", fromPhone).maybeSingle();
+          if (salesRecipient) continue;
+
           // 4. Lead Creation or Profile Name Sync in CRM
           const { data: existingLead } = await supabase
             .from("crm_leads")
@@ -803,7 +838,9 @@ Deno.serve(async (req: Request) => {
           }
 
           // 5. Asynchronously forward to external n8n / automation webhook (ONLY if AI mode is active and not rate-limited)
-          if (convAgentMode === "human") {
+          if (optedOut || contact.custom_variables?.whatsapp_permission === "opted_out") {
+            continue;
+          } else if (convAgentMode === "human") {
             console.log(`[Human Mode Active] Skipping outbound webhook dispatch for contact ${contact.id} (${fromPhone})`);
           } else if (skipAiForwarding) {
             console.log(`[Rate Limited] Skipping outbound webhook dispatch for contact ${contact.id} (${fromPhone}) - explanation already sent recently`);
